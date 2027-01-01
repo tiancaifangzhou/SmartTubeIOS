@@ -53,7 +53,7 @@ jobs:
           mkdir Payload
           ditto "$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/SmartTube.app" Payload/SmartTube.app
           plutil -lint Payload/SmartTube.app/Info.plist
-          xcrun lipo -verify_arch arm64 Payload/SmartTube.app/SmartTube
+          xcrun lipo Payload/SmartTube.app/SmartTube -verify_arch arm64
           ditto -c -k --keepParent Payload SmartTube-unsigned.ipa
           unzip -tq SmartTube-unsigned.ipa
       - uses: actions/upload-artifact@v4
