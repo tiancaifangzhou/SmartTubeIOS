@@ -73,6 +73,14 @@ final class TOSPlayerViewModel: NSObject {
     var currentTime: Double = 0
     var duration: Double = 0
     var isReady: Bool = false
+    #if os(iOS)
+    let translatedCaptions = CaptionsManager()
+    var translationState: TranslationState = .off
+    var translationCode = ""
+    var translationLanguages = ["en", "ja", "ko", "fr", "de", "es", "ru"]
+    @ObservationIgnored var translationTask: Task<Void, Never>?
+    @ObservationIgnored var translationRequest = 0
+    #endif
     /// Single in-flight history-session resolution; tick callbacks can arrive rapidly.
     var trackingSessionTask: Task<Void, Never>?
     /// Last time tracking-URL resolution came back empty; gates retries in
@@ -336,6 +344,10 @@ final class TOSPlayerViewModel: NSObject {
                 forMainFrameOnly: false,
                 in: .page
             ))
+        contentController.addUserScript(
+            WKUserScript(
+                source: TOSCaptionScript.source, injectionTime: .atDocumentEnd,
+                forMainFrameOnly: false, in: .page))
         #endif
 
         // Inject state-detection JS into every frame at document-end.
@@ -481,6 +493,11 @@ final class TOSPlayerViewModel: NSObject {
     /// to prevent late `@Observable` property mutations after the view's environment chain
     /// is torn down — which would trigger a SwiftUI body re-evaluation crash (a013be1c).
     func cancel() {
+        #if os(iOS)
+        translationRequest += 1
+        translationTask?.cancel()
+        translatedCaptions.reset()
+        #endif
         sponsorTask?.cancel()
         navigationTask?.cancel()
     }

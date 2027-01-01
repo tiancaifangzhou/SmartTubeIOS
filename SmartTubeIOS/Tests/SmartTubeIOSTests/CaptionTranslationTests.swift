@@ -57,4 +57,14 @@ struct CaptionTranslationTests {
         let text = "WEBVTT\r\n\r\n00:00:01.000 --> 00:00:02.000\r\n你好\r\n\r\n"
         #expect(WebVTTParser().parseVTT(text).first?.text == "你好")
     }
+
+    @Test func embedTargetAbsentFromIOSLanguageList() throws {
+        let tracks = CaptionTrack.parse(["captionTracks": [english]]) { _ in nil }
+        let target = try #require(CaptionTrack.matching("zh-Hans", in: tracks))
+        #expect(target.baseURL.absoluteString.hasSuffix("&fmt=vtt&tlang=zh-Hans"))
+        #expect(CaptionTrack.matching("en", in: tracks) == tracks.first)
+        var restricted = english
+        restricted["isTranslatable"] = false
+        #expect(CaptionTrack.matching("zh-Hans", in: parse([restricted])) == nil)
+    }
 }

@@ -32,6 +32,10 @@ extension TOSPlayerViewModel {
         }
 
         switch type {
+        #if os(iOS)
+        case "captionLanguages", "captionChoice", "captionResult":
+            handleCaptionMessage(json, frame: frameInfo)
+        #endif
         case "surfaceTap":
             guard let visible = json["controlsVisible"] as? Bool else { return }
             surfaceTapControlsVisible = visible
@@ -185,6 +189,9 @@ extension TOSPlayerViewModel {
             let t = (json["t"] as? Double) ?? 0
             let s = (json["state"] as? Int) ?? 999
             currentTime = t
+            #if os(iOS)
+            if translationState == .overlay { translatedCaptions.updateCaptionCue(for: t) }
+            #endif
             // "ready" fires on the very first poll, before video.duration has
             // necessarily loaded (the video starts muted for autoplay-policy
             // reasons, so metadata can lag a poll or two) — confirmed live:

@@ -325,6 +325,13 @@ public struct TOSPlayerView: View {
                         .frame(width: 0, height: 0)
                         .accessibilityHidden(true)
 
+                    if let cue = vm.translatedCaptions.currentCaptionCue {
+                        CaptionCueView(text: cue.text)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                            .padding(.bottom, controlsVisible ? 88 : 32)
+                            .allowsHitTesting(false)
+                    }
+
                     // MARK: Back button (iOS only)
                     // Safe here — full-screen modal has no OS chrome above it. Tapping
                     // minimizes to the mini-player so audio continues (unlike macOS where
@@ -580,6 +587,9 @@ public struct TOSPlayerView: View {
                 // so they don't overlap the IFrame's own video-title/channel row, which
                 // sits just below the top-right corner.
                 speedButton(vm: vm)
+                if UIDevice.current.userInterfaceIdiom == .pad {
+                    TOSCaptionMenu(vm: vm)
+                }
                 moreButton(vm: vm)
 
                 // Landscape lock — lets the user force landscape playback without
