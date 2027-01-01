@@ -258,7 +258,7 @@ public struct SearchView: View {
             }
 
             // Suggestions / Recommended section (existing behaviour)
-            Section(header: Text(suggestionsHeader).font(.caption).foregroundStyle(.secondary)) {
+            Section(header: Text(LocalizedStringKey(suggestionsHeader)).font(.caption).foregroundStyle(.secondary)) {
                 ForEach(vm.suggestions, id: \.self) { suggestion in
                     Button {
                         vm.query = suggestion

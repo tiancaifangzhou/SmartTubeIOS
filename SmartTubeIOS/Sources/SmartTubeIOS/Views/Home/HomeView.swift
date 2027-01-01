@@ -219,7 +219,7 @@ public struct HomeView: View {
         #if os(tvOS)
         let isFocused = focusedSection == section
         return Button(action: action) {
-            Text(section.title)
+            Text(LocalizedStringKey(section.title))
                 .font(.headline)
                 .padding(.horizontal, 24)
                 .padding(.vertical, 12)
@@ -239,12 +239,12 @@ public struct HomeView: View {
         .animation(.easeInOut(duration: 0.15), value: focusedSection)
         .animation(.easeInOut(duration: 0.15), value: selectedSection)
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-        .accessibilityLabel(section.title)
+        .accessibilityLabel(Text(LocalizedStringKey(section.title)))
         .accessibilityIdentifier("chip.\(section.title)")
         .focused($focusedSection, equals: section)
         #else
         return Button(action: action) {
-            Text(section.title)
+            Text(LocalizedStringKey(section.title))
                 .font(.subheadline.weight(.medium))
                 .padding(.horizontal, 14)
                 .padding(.vertical, 7)
@@ -525,7 +525,7 @@ public struct HomeView: View {
                     } label: {
                         Label(
                             availableChannels.first(where: { $0.id == subscriptionsChannelFilter })?.title
-                                ?? "All Channels",
+                                ?? "全部频道",
                             systemImage: "line.3.horizontal.decrease.circle"
                         )
                         .font(.subheadline)
@@ -722,7 +722,7 @@ public struct HomeView: View {
                     .font(.subheadline)
                     .fontWeight(.medium)
                     .foregroundStyle(.primary)
-                Text("\(queueVideosCount) video\(queueVideosCount == 1 ? "" : "s")")
+                Text("\(queueVideosCount) 个视频")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -737,7 +737,7 @@ public struct HomeView: View {
         .onTapGesture {
             selectedPlaylist = Video(
                 id: CurrentQueueStore.playlistID,
-                title: "Current Queue",
+                title: "当前队列",
                 channelTitle: ""
             )
         }

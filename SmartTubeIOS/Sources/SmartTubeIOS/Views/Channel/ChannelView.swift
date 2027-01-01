@@ -43,7 +43,7 @@ public struct ChannelView: View {
                 content
             }
         }
-        .navigationTitle(vm.channel?.title ?? "Channel")
+        .navigationTitle(vm.channel?.title ?? "频道")
         .onAppear { vm.load(channelId: channelId) }
         .task(id: vm.channel?.id) {
             guard let id = vm.channel?.id else { return }
@@ -86,7 +86,7 @@ public struct ChannelView: View {
                         toggleSponsorBlockExclusion(for: channel)
                     } label: {
                         Label(
-                            isExcluded ? "Remove SponsorBlock Exclusion" : "Exclude from SponsorBlock",
+                            isExcluded ? "取消排除该频道" : "此频道不跳过赞助片段",
                             systemImage: isExcluded
                                 ? "person.crop.circle.badge.checkmark" : "person.crop.circle.badge.minus"
                         )
@@ -99,7 +99,7 @@ public struct ChannelView: View {
                         toggleSponsorBlockExclusion(for: channel)
                     } label: {
                         Label(
-                            isExcluded ? "Remove SponsorBlock Exclusion" : "Exclude from SponsorBlock",
+                            isExcluded ? "取消排除该频道" : "此频道不跳过赞助片段",
                             systemImage: isExcluded
                                 ? "person.crop.circle.badge.checkmark" : "person.crop.circle.badge.minus"
                         )
@@ -122,7 +122,7 @@ public struct ChannelView: View {
                 // All / Shorts filter
                 Picker("Filter", selection: $filter) {
                     ForEach(ChannelFilter.allCases, id: \.self) { tab in
-                        Text(tab.rawValue).tag(tab)
+                        Text(LocalizedStringKey(tab.rawValue)).tag(tab)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -291,7 +291,7 @@ public struct ChannelView: View {
                     Task { await toggleFollow(channel) }
                 } label: {
                     Label(
-                        isFollowedLocally ? "Unfollow" : "Follow",
+                        isFollowedLocally ? "取消关注" : "关注",
                         systemImage: isFollowedLocally ? "bell.slash" : "bell"
                     )
                 }

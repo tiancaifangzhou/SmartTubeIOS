@@ -90,7 +90,7 @@ public struct LibraryView: View {
                         guard selectedSection != sec else { return }
                         selectedSection = sec
                     } label: {
-                        Text(sec.rawValue)
+                        Text(LocalizedStringKey(sec.rawValue))
                             .font(.headline)
                             .padding(.horizontal, 24)
                             .padding(.vertical, 12)
@@ -121,7 +121,7 @@ public struct LibraryView: View {
             #else
             Picker("Library Section", selection: $selectedSection) {
                 ForEach(LibrarySection.allCases) { sec in
-                    Text(sec.rawValue).tag(sec)
+                    Text(LocalizedStringKey(sec.rawValue)).tag(sec)
                         .accessibilityIdentifier("library.picker.\(sec.rawValue.lowercased())")
                 }
             }
@@ -194,7 +194,7 @@ public struct LibraryView: View {
                         browseVM.loadContent(
                             for: BrowseSection(
                                 id: selectedSection.id,
-                                title: selectedSection.rawValue,
+                                title: NSLocalizedString(selectedSection.rawValue, comment: ""),
                                 type: selectedSection.browseSectionType
                             ),
                             refresh: true
@@ -208,7 +208,7 @@ public struct LibraryView: View {
             browseVM.select(
                 section: BrowseSection(
                     id: section.id,
-                    title: section.rawValue,
+                    title: NSLocalizedString(section.rawValue, comment: ""),
                     type: section.browseSectionType
                 ))
         }
@@ -217,7 +217,7 @@ public struct LibraryView: View {
             browseVM.reload(
                 section: BrowseSection(
                     id: selectedSection.id,
-                    title: selectedSection.rawValue,
+                    title: NSLocalizedString(selectedSection.rawValue, comment: ""),
                     type: selectedSection.browseSectionType
                 ))
         }
@@ -249,7 +249,7 @@ public struct LibraryView: View {
             browseVM.select(
                 section: BrowseSection(
                     id: selectedSection.id,
-                    title: selectedSection.rawValue,
+                    title: NSLocalizedString(selectedSection.rawValue, comment: ""),
                     type: selectedSection.browseSectionType
                 ))
             // Restore scroll position when returning from the player, another tab,
@@ -278,7 +278,7 @@ public struct LibraryView: View {
                     .font(.subheadline)
                     .fontWeight(.medium)
                     .foregroundStyle(.primary)
-                Text("\(queueVideosCount) video\(queueVideosCount == 1 ? "" : "s")")
+                Text("\(queueVideosCount) 个视频")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -293,7 +293,7 @@ public struct LibraryView: View {
         .onTapGesture {
             selectedPlaylist = Video(
                 id: CurrentQueueStore.playlistID,
-                title: "Current Queue",
+                title: "当前队列",
                 channelTitle: ""
             )
         }
@@ -335,7 +335,7 @@ public struct LibraryView: View {
             Image(systemName: AppSymbol.personCircleQuestion)
                 .font(.system(size: 60))
                 .foregroundStyle(.secondary)
-            Text("Sign in to see your \(selectedSection.rawValue.lowercased())")
+            Text("登录后查看你的\(NSLocalizedString(selectedSection.rawValue, comment: ""))")
                 .font(.headline)
                 .foregroundStyle(.secondary)
             NavigationLink("Sign In") {

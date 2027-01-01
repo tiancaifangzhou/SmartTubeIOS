@@ -21,8 +21,8 @@ struct HomeFeedWidget: Widget {
             HomeFeedWidgetView(entry: entry)
                 .containerBackground(.black, for: .widget)
         }
-        .configurationDisplayName("SmartTube Home")
-        .description("Videos from your Home page. Tap one to play it.")
+        .configurationDisplayName("SmartTube 首页")
+        .description("显示首页视频，轻点即可播放。")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
         .contentMarginsDisabled()
     }
@@ -46,7 +46,7 @@ struct HomeFeedEntry: TimelineEntry {
 struct HomeFeedProvider: TimelineProvider {
     func placeholder(in context: Context) -> HomeFeedEntry {
         let sample = HomeWidgetSnapshot.Item(
-            id: "placeholder", title: "Video title", channelTitle: "Channel", duration: 600, isLive: false)
+            id: "placeholder", title: "视频标题", channelTitle: "频道", duration: 600, isLive: false)
         return HomeFeedEntry(date: Date(), items: Array(repeating: .init(video: sample, thumbnail: nil), count: 6))
     }
 
@@ -118,7 +118,7 @@ struct HomeFeedWidgetView: View {
             Image(systemName: "play.rectangle.fill")
                 .font(.title)
                 .foregroundStyle(.red)
-            Text("Open SmartTube to load your Home feed")
+            Text("打开 SmartTube 加载首页内容")
                 .font(.caption)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.white.opacity(0.8))
@@ -193,7 +193,7 @@ private struct VideoTile: View {
 
     @ViewBuilder private var badge: some View {
         if item.video.isLive {
-            label("LIVE", background: .red)
+            label("直播", background: .red)
         } else if let duration = item.video.duration, duration > 0 {
             label(Self.format(duration), background: .black.opacity(0.75))
         }

@@ -115,7 +115,7 @@ public struct SettingsView: View {
                     }
                     .frame(width: avatarSize, height: avatarSize)
                     .clipShape(Circle())
-                    Text(auth.accountName ?? "Unknown")
+                    Text(auth.accountName ?? "未知")
                 }
                 NavigationLink {
                     ChannelSwitcherView()
@@ -139,14 +139,14 @@ public struct SettingsView: View {
         return Section("Player") {
             Picker("Playback Speed", selection: $store.settings.playbackSpeed) {
                 ForEach(AppSettings.availableSpeeds, id: \.self) { s in
-                    Text(s == 1.0 ? "Normal" : "\(s, specifier: "%.2g")×").tag(s)
+                    Text(s == 1.0 ? "正常" : "\(s, specifier: "%.2g")×").tag(s)
                 }
             }
 
             #if !os(iOS)
             Picker("Default Quality", selection: $store.settings.preferredQuality) {
                 ForEach(AppSettings.VideoQuality.allCases, id: \.self) { q in
-                    Text(q.rawValue.capitalized).tag(q)
+                    Text(LocalizedStringKey(q.rawValue.capitalized)).tag(q)
                 }
             }
             .accessibilityIdentifier("settings.preferredQualityPicker")
@@ -277,7 +277,7 @@ public struct SettingsView: View {
         return Section("Interface") {
             Picker("Theme", selection: $store.settings.themeName) {
                 ForEach(AppSettings.ThemeName.allCases, id: \.self) { t in
-                    Text(t.rawValue).tag(t)
+                    Text(LocalizedStringKey(t.rawValue)).tag(t)
                 }
             }
             .accessibilityIdentifier("settings.themeRow")
@@ -563,7 +563,7 @@ struct SectionsSettingsView: View {
             Section {
                 ForEach(visibleSections) { section in
                     HStack {
-                        Text(section.title)
+                        Text(LocalizedStringKey(section.title))
                         Spacer()
                         Button {
                             // Don't allow disabling the last section.
@@ -594,7 +594,7 @@ struct SectionsSettingsView: View {
                             store.settings.enabledSections.append(section.type)
                         } label: {
                             HStack {
-                                Text(section.title).foregroundStyle(.primary)
+                                Text(LocalizedStringKey(section.title)).foregroundStyle(.primary)
                                 Spacer()
                                 Image(systemName: "plus.circle.fill").foregroundStyle(.green)
                             }

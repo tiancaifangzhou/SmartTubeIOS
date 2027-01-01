@@ -118,11 +118,11 @@ private struct LockScreenView: View {
 private extension DownloadActivityAttributes.DownloadContentState.Phase {
     var displayLabel: String {
         switch self {
-        case .fetching:    return "Preparing download…"
-        case .downloading: return "Downloading…"
-        case .saving:      return "Saving to Photos…"
-        case .done:        return "Saved to Photos"
-        case .failed:      return "Download failed"
+        case .fetching:    return "正在准备下载…"
+        case .downloading: return "下载中…"
+        case .saving:      return "正在保存到相册…"
+        case .done:        return "已保存到相册"
+        case .failed:      return "下载失败"
         }
     }
 }

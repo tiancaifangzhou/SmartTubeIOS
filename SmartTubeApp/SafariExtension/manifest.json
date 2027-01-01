@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "SmartTube for YouTube",
+  "name": "用 SmartTube 打开 YouTube",
   "version": "1.0",
-  "description": "Opens YouTube videos automatically in SmartTube.",
+  "description": "自动用 SmartTube 打开 YouTube 视频。",
   "icons": {
     "16":  "icons/Icon-16.png",
     "48":  "icons/Icon-48.png",

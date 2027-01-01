@@ -38,7 +38,7 @@ final class ShareViewController: UIViewController {
 
     private let openButton: UIButton = {
         var config = UIButton.Configuration.filled()
-        config.title = "Open in SmartTube"
+        config.title = "用 SmartTube 打开"
         config.cornerStyle = .large
         config.baseBackgroundColor = UIColor(red: 0.40, green: 0.20, blue: 0.80, alpha: 1)
         let b = UIButton(configuration: config)
@@ -48,7 +48,7 @@ final class ShareViewController: UIViewController {
 
     private let watchLaterButton: UIButton = {
         var config = UIButton.Configuration.bordered()
-        config.title = "Add to Watch Later"
+        config.title = "添加到稍后观看"
         config.cornerStyle = .large
         config.baseForegroundColor = UIColor(red: 0.40, green: 0.20, blue: 0.80, alpha: 1)
         config.image = UIImage(
@@ -63,7 +63,7 @@ final class ShareViewController: UIViewController {
 
     private let addToQueueButton: UIButton = {
         var config = UIButton.Configuration.bordered()
-        config.title = "Add to Queue"
+        config.title = "添加到播放队列"
         config.cornerStyle = .large
         config.baseForegroundColor = UIColor(red: 0.40, green: 0.20, blue: 0.80, alpha: 1)
         config.image = UIImage(
@@ -78,7 +78,7 @@ final class ShareViewController: UIViewController {
 
     private let addToRSSButton: UIButton = {
         var config = UIButton.Configuration.bordered()
-        config.title = "Add to RSS Feeds"
+        config.title = "添加到 RSS 订阅"
         config.cornerStyle = .large
         config.baseForegroundColor = UIColor(red: 0.20, green: 0.50, blue: 0.20, alpha: 1)
         config.image = UIImage(
@@ -103,7 +103,7 @@ final class ShareViewController: UIViewController {
 
     private let statusLabel: UILabel = {
         let l = UILabel()
-        l.text = "Looking for video\u{2026}"
+        l.text = "正在查找视频…"
         l.textColor = .secondaryLabel
         l.font = .systemFont(ofSize: 15)
         l.textAlignment = .center
@@ -132,7 +132,7 @@ final class ShareViewController: UIViewController {
         cfg.background.cornerRadius = 15          // half of the 30 pt button size → perfect circle
         cfg.contentInsets = .zero
         let b = UIButton(configuration: cfg)
-        b.accessibilityLabel = "Close"
+        b.accessibilityLabel = "关闭"
         b.translatesAutoresizingMaskIntoConstraints = false
         return b
     }()
@@ -243,7 +243,7 @@ final class ShareViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         shareLog.notice("viewDidAppear — starting extraction")
-        logEntry("Looking for video\u{2026}")
+        logEntry("正在查找视频…")
         Task { @MainActor in await extractAndPrepare() }
     }
 
@@ -275,7 +275,7 @@ final class ShareViewController: UIViewController {
             logEntry("✅ Queued for Watch Later")
             watchLaterButton.isEnabled = false
             var cfg = watchLaterButton.configuration
-            cfg?.title = "Added to Watch Later"
+            cfg?.title = "已添加到稍后观看"
             watchLaterButton.configuration = cfg
         } else {
             logEntry("❌ Could not write to shared storage")
@@ -295,7 +295,7 @@ final class ShareViewController: UIViewController {
             logEntry("✅ Added to Queue")
             addToQueueButton.isEnabled = false
             var cfg = addToQueueButton.configuration
-            cfg?.title = "Added to Queue"
+            cfg?.title = "已添加到队列"
             addToQueueButton.configuration = cfg
         } else {
             logEntry("❌ Could not write to shared storage")
@@ -355,7 +355,7 @@ final class ShareViewController: UIViewController {
         }
 
         logEntry("❌ No UIApplication in chain (depth \(depth))")
-        logEntry("App Group written — open SmartTube manually")
+        logEntry("请手动打开 SmartTube")
         shareLog.error("no UIApplication found after \(depth) hops — App Group fallback")
         extensionContext?.completeRequest(returningItems: nil)
     }
@@ -380,7 +380,7 @@ final class ShareViewController: UIViewController {
             shareLog.error("No YouTube URL found")
             spinner.stopAnimating()
             spinner.isHidden = true
-            statusLabel.text = "Cannot find a YouTube video URL."
+            statusLabel.text = "找不到 YouTube 视频链接。"
             statusLabel.textColor = .secondaryLabel
             try? await Task.sleep(for: .seconds(2))
             cancel()
@@ -448,7 +448,7 @@ final class ShareViewController: UIViewController {
         // Store URL in deeplink for reuse in button handler.
         deeplink = url
         buttonStack.isHidden = false
-        logEntry("RSS feed detected — tap to subscribe")
+        logEntry("发现 RSS 订阅源，轻点订阅")
         shareLog.notice("RSS feed URL: \(url.absoluteString, privacy: .public)")
     }
 
@@ -465,7 +465,7 @@ final class ShareViewController: UIViewController {
             logEntry("✅ Queued for RSS Feeds")
             addToRSSButton.isEnabled = false
             var cfg = addToRSSButton.configuration
-            cfg?.title = "Added to RSS Feeds"
+            cfg?.title = "已添加到 RSS 订阅"
             addToRSSButton.configuration = cfg
         } else {
             logEntry("❌ Could not write to shared storage")

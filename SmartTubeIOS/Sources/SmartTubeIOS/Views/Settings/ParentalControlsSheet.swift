@@ -52,11 +52,11 @@ struct ParentalControlsSheet: View {
         switch step {
         case .verifyCurrent:
             PINKeypadView(
-                title: "Enter Current PIN",
+                title: "请输入当前 PIN 码",
                 errorMessage: errorMessage
             ) { pin in
                 guard SettingsPINHasher.hash(pin) == store.settings.settingsPINHash else {
-                    errorMessage = "Incorrect PIN"
+                    errorMessage = "PIN 码错误"
                     return
                 }
                 errorMessage = nil
@@ -74,7 +74,7 @@ struct ParentalControlsSheet: View {
 
         case .enterNew:
             PINKeypadView(
-                title: "Enter New PIN",
+                title: "请输入新 PIN 码",
                 errorMessage: errorMessage
             ) { pin in
                 errorMessage = nil
@@ -84,11 +84,11 @@ struct ParentalControlsSheet: View {
 
         case .confirmNew(let firstPIN):
             PINKeypadView(
-                title: "Confirm New PIN",
+                title: "请再次输入新 PIN 码",
                 errorMessage: errorMessage
             ) { pin in
                 guard pin == firstPIN else {
-                    errorMessage = "PINs didn't match. Try again."
+                    errorMessage = "两次输入的 PIN 码不一致，请重试。"
                     step = .enterNew
                     return
                 }

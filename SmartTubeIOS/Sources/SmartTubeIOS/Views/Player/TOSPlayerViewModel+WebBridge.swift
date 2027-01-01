@@ -72,6 +72,9 @@ extension TOSPlayerViewModel {
                     "[frame] captured embed iframe frameInfo — isMainFrame=\(frameInfo.isMainFrame, privacy: .public) url=\(frameInfo.request.url?.absoluteString ?? "nil", privacy: .public)"
                 )
             }
+            #if os(iOS)
+            if !isReady { selectTranslation("zh-Hans", automatic: true) }
+            #endif
             isReady = true
             let readyDuration = (json["duration"] as? Double) ?? 0
             if readyDuration > 0 { setDurationIfNewlyKnown(readyDuration) }
@@ -190,7 +193,7 @@ extension TOSPlayerViewModel {
             let s = (json["state"] as? Int) ?? 999
             currentTime = t
             #if os(iOS)
-            if translationState == .overlay { translatedCaptions.updateCaptionCue(for: t) }
+            if captionSession.translationState == .overlay { captionSession.translatedCaptions.updateCaptionCue(for: t) }
             #endif
             // "ready" fires on the very first poll, before video.duration has
             // necessarily loaded (the video starts muted for autoplay-policy

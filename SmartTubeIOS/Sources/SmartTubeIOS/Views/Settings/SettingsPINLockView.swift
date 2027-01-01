@@ -17,15 +17,15 @@ struct SettingsPINLockView: View {
 
     var body: some View {
         PINKeypadView(
-            title: "Settings Locked",
-            subtitle: "Enter PIN to continue",
+            title: "设置已锁定",
+            subtitle: "请输入 PIN 码以继续",
             errorMessage: errorMessage
         ) { pin in
             if SettingsPINHasher.hash(pin) == expectedHash {
                 errorMessage = nil
                 onUnlock()
             } else {
-                errorMessage = "Incorrect PIN"
+                errorMessage = "PIN 码错误"
             }
         }
         .accessibilityIdentifier("settingsPINLock")

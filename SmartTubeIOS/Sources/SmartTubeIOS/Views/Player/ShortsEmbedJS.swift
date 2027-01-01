@@ -40,7 +40,7 @@ enum ShortsEmbedJS {
     ///
     /// Key insight: `visibility:hidden` on an ancestor can be overridden by
     /// `visibility:visible !important` on a descendant (unlike `display:none`,
-    /// which cannot). So blanket-hiding `body *` and re-showing only `video`
+    /// which cannot). So blanket-hiding `body *` and re-showing video and captions
     /// works regardless of how YouTube nests its stacking contexts or what
     /// class names it uses — channel header, Shorts logo, share button, and
     /// pause bezel all disappear; the raw video element stays visible.
@@ -69,7 +69,7 @@ enum ShortsEmbedJS {
                     if (!document.getElementById('__st_css')) {
                         var s = document.createElement('style');
                         s.id = '__st_css';
-                        // Blanket-hide every body descendant, then re-show only the
+                        // Blanket-hide every body descendant, then re-show captions and the
                         // <video>. visibility:hidden (unlike display:none) is
                         // overridable by a child's visibility:visible !important, so
                         // the video stays rendered even while all its ancestors are
@@ -83,6 +83,8 @@ enum ShortsEmbedJS {
                             'html,body{background:#000!important;' +
                                 'margin:0!important;padding:0!important}' +
                             'body *{visibility:hidden!important}' +
+                            '.ytp-caption-window-container,.ytp-caption-window-container *,' +
+                            '.caption-window,.caption-window *{visibility:visible!important;pointer-events:none}' +
                             'video{visibility:visible!important;' +
                                 'position:fixed!important;top:0!important;left:0!important;' +
                                 'width:100%!important;height:100%!important;' +
@@ -249,6 +251,9 @@ enum ShortsEmbedJS {
     static func embedURL(videoId: String, startTime: Double = 0) -> URL {
         var comps = URLComponents(string: "https://www.youtube.com/embed/\(videoId)")!
         comps.queryItems = [
+            URLQueryItem(name: "hl", value: "zh-CN"),
+            URLQueryItem(name: "cc_load_policy", value: "1"),
+            URLQueryItem(name: "cc_lang_pref", value: "zh-Hans"),
             URLQueryItem(name: "autoplay", value: "1"),
             URLQueryItem(name: "mute", value: "1"),
             URLQueryItem(name: "controls", value: "0"),

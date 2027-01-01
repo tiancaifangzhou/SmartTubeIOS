@@ -25,15 +25,15 @@ extension ShortsEmbedPlayerViewModel {
         guard let playerError else { return nil }
         switch playerError {
         case .notFound:
-            return "This video isn't available."
+            return "此视频不可用。"
         case .embeddingDisabled:
-            return "This video can't be played here."
+            return "无法在此处播放该视频。"
         case .iframeError:
-            return "This video can't be played right now."
+            return "此视频暂时无法播放。"
         case .webViewLoadFailed:
-            return "Couldn't load this video."
+            return "无法加载视频。"
         case .signInRequired:
-            return "YouTube asked to sign in before playing this video."
+            return "请先登录 YouTube 再播放此视频。"
         }
     }
 

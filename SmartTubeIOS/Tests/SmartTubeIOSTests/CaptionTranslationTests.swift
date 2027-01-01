@@ -67,4 +67,18 @@ struct CaptionTranslationTests {
         restricted["isTranslatable"] = false
         #expect(CaptionTrack.matching("zh-Hans", in: parse([restricted])) == nil)
     }
+
+    @Test func existingChineseBeforeAutomaticTranslation() {
+        func original(_ code: String) -> [String: Any] {
+            ["languageCode": code, "baseUrl": "https://example.org/timedtext?lang=\(code)"]
+        }
+        let traditional = parse([english, original("zh-Hant")])
+        #expect(CaptionTrack.preferredChinese(in: traditional)?.languageCode == "zh-Hant")
+        for code in ["zh-CN", "zh-Hans", "zh-SG", "zh"] {
+            let tracks = parse([english, original("zh-TW"), original(code)])
+            #expect(CaptionTrack.preferredChinese(in: tracks)?.languageCode == code)
+        }
+        #expect(CaptionTrack.preferredChinese(in: parse([english]))?.isAutoTranslated == true)
+        #expect(CaptionTrack.preferredChinese(in: []) == nil)
+    }
 }

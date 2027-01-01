@@ -183,7 +183,7 @@ public struct BrowseView: View {
                 )
             ) {
                 ForEach(vm.sections) { section in
-                    Text(section.title).tag(section)
+                    Text(LocalizedStringKey(section.title)).tag(section)
                 }
             }
             .pickerStyle(.segmented)

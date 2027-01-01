@@ -205,7 +205,7 @@ struct MainTabView: View {
                                 )
                         }
                     }
-                    .tabItem { Label(section.rawValue, systemImage: section.icon) }
+                    .tabItem { Label(LocalizedStringKey(section.rawValue), systemImage: section.icon) }
                     .tag(section)
                     .accessibilityIdentifier("tab.\(section.rawValue.lowercased())")
             }
@@ -363,7 +363,7 @@ struct MainTVTabView: View {
             ForEach(AppSection.allCases) { section in
                 NavigationStack { section.destination(api: api) }
                     .tabItem {
-                        Label(section.rawValue, systemImage: section.icon)
+                        Label(LocalizedStringKey(section.rawValue), systemImage: section.icon)
                     }
                     .tag(section)
             }
@@ -396,7 +396,7 @@ struct MainSidebarView: View {
         ZStack {
             NavigationSplitView {
                 List(AppSection.allCases, selection: $selectedSection) { section in
-                    Label(section.rawValue, systemImage: section.icon)
+                    Label(LocalizedStringKey(section.rawValue), systemImage: section.icon)
                         .tag(section)
                 }
                 .navigationTitle("SmartTube")
@@ -410,7 +410,7 @@ struct MainSidebarView: View {
                         }
                         .frame(width: 28, height: 28)
                         .clipShape(Circle())
-                        Text(auth.accountName ?? "Account")
+                        Text(auth.accountName ?? "账号")
                             .font(.subheadline)
                     }
                     .padding(.horizontal)

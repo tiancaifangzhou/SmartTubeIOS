@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm';
 const source = readFileSync(new URL('../SmartTubeIOS/Sources/SmartTubeIOS/Views/Player/TOSCaptionScript.swift',
     import.meta.url), 'utf8').split('#"""')[1].split('"""#')[0];
 
-function embed({ reject = false, empty = false, disabled = false } = {}) {
+function embed({ reject = false, empty = false, disabled = false, extra = [] } = {}) {
     const messages = [], requests = [], changes = [];
     const track = {languageCode: 'en', kind: 'asr', isTranslatable: true,
         baseUrl: 'https://www.youtube.com/api/timedtext?lang=en&kind=asr&sig=A%2BB&fmt=srv3'};
@@ -15,7 +15,7 @@ function embed({ reject = false, empty = false, disabled = false } = {}) {
     const player = {
         isSubtitlesOn: () => !disabled,
         getPlayerResponse: () => ({captions: {playerCaptionsTracklistRenderer: {
-            captionTracks: [track], translationLanguages: [{languageCode: 'ja', languageName: {simpleText: '日语'}}]
+            captionTracks: [track, ...extra], translationLanguages: [{languageCode: 'ja', languageName: {simpleText: '日语'}}]
         }}}),
         getOption: (_, key) => key === 'track' ? active : key === 'tracklist' ? [track] : null,
         setOption(_, key, value) {
@@ -89,4 +89,16 @@ test('remembered track with CC still Off does not count as enabled', async () =>
     await settle();
     assert.equal(e.messages.at(-1).enabled, undefined);
     assert.ok(e.messages.at(-1).vtt);
+});
+
+test('auto picks an existing Chinese source before requesting simplified translation', async () => {
+    for (const [codes, expected] of [[['zh-Hant'], 'zh-Hant'], [['zh-TW', 'zh-CN'], 'zh-CN'],
+        [['en', 'zh'], 'zh'], [['zh-Hant', 'zh-Hans'], 'zh-Hans'], [[], 'zh-Hans']]) {
+        const e = embed({extra: codes.map(languageCode => ({languageCode}))});
+        e.select('zh-Hans', 7, true);
+        await settle();
+        assert.equal(e.messages.at(-1).code, expected);
+        assert.equal(e.messages.at(-1).enabled, true);
+        assert.equal(Boolean(e.changes.at(-1).translationLanguage), codes.length === 0);
+    }
 });

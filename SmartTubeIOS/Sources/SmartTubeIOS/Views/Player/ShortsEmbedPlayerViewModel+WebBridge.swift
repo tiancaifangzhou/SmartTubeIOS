@@ -35,6 +35,11 @@ extension ShortsEmbedPlayerViewModel {
         }
 
         switch type {
+        #if os(iOS)
+        case "captionLanguages", "captionChoice", "captionResult":
+            guard frameInfo.request.url.flatMap(ShortsEmbedURL.videoId(fromEmbedURL:)) == videoId else { return }
+            handleCaptionMessage(json, frame: frameInfo)
+        #endif
         case "ping":
             bridgePingCount += 1
             shortsLog.notice(
@@ -83,6 +88,9 @@ extension ShortsEmbedPlayerViewModel {
                 )
 
             }
+            #if os(iOS)
+            if !isReady { selectTranslation("zh-Hans", automatic: true) }
+            #endif
             isReady = true
             duration = (json["duration"] as? Double) ?? 0
             shortsLog.notice(
@@ -184,6 +192,9 @@ extension ShortsEmbedPlayerViewModel {
             let t = (json["t"] as? Double) ?? 0
             let s = (json["state"] as? Int) ?? 999
             currentTime = t
+            #if os(iOS)
+            if captionSession.translationState == .overlay { captionSession.translatedCaptions.updateCaptionCue(for: t) }
+            #endif
             // Standby VMs suppress tick processing — skip notifications and
             // SponsorBlock checks for the background WKWebView.
             if isStandby { break }

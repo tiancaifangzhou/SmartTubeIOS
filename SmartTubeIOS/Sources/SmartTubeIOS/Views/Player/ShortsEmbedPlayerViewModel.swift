@@ -156,6 +156,9 @@ final class ShortsEmbedPlayerViewModel: NSObject {
     /// `loadShort(video:)` call (each iframe-src swap produces a new frame) and
     /// re-captured from the next "ready" message
     /// (ShortsEmbedPlayerViewModel+WebBridge.swift, Task 5).
+    #if os(iOS)
+    let captionSession = EmbedCaptionSession()
+    #endif
     var embedFrameInfo: WKFrameInfo?
 
     // MARK: - Init
@@ -200,6 +203,12 @@ final class ShortsEmbedPlayerViewModel: NSObject {
                 forMainFrameOnly: false,
                 in: .page
             ))
+        #if os(iOS)
+        contentController.addUserScript(
+            WKUserScript(
+                source: TOSCaptionScript.source, injectionTime: .atDocumentEnd,
+                forMainFrameOnly: false, in: .page))
+        #endif
         config.userContentController = contentController
 
         self.webView = WKWebView(frame: .zero, configuration: config)
@@ -262,6 +271,9 @@ final class ShortsEmbedPlayerViewModel: NSObject {
         sponsorTask?.cancel()
         sponsorTask = nil
 
+        #if os(iOS)
+        captionSession.reset()
+        #endif
         videoId = video.id
         channelId = video.channelId
 
@@ -519,7 +531,7 @@ final class ShortsEmbedPlayerViewModel: NSObject {
 
     /// Frame-targeted eval — see `TOSPlayerViewModel.eval`'s doc comment
     /// (TOSPlayerViewModel.swift:363-378).
-    private func eval(_ label: String, _ js: String) {
+    func eval(_ label: String, _ js: String) {
         webView.evaluateJavaScript(js, in: embedFrameInfo, in: .page) { result in
             switch result {
             case .success(let value):

@@ -113,6 +113,12 @@ public struct ShortsPlayerView: View {
                     }
                 }
                 .ignoresSafeArea()
+                if let cue = vm.captionSession.translatedCaptions.currentCaptionCue {
+                    CaptionCueView(text: cue.text)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .padding(.bottom, 110)
+                        .allowsHitTesting(false)
+                }
                 #else
                 if ProcessInfo.processInfo.arguments.contains("--uitesting") {
                     Color.black.ignoresSafeArea()

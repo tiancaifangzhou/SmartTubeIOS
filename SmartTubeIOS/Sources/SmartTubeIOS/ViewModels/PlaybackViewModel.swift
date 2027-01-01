@@ -26,6 +26,7 @@ public final class PlaybackViewModel {
 
     let sponsorBlockManager: SponsorBlockSkipManager
     let captionsManager: CaptionsManager
+    var captionManuallySelected = false
     let audioManager: AudioTrackManager
     let qualityManager: PlaybackQualityManager
 

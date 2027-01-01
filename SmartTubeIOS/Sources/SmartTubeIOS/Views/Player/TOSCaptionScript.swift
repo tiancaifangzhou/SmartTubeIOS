@@ -92,28 +92,42 @@ enum TOSCaptionScript {
                     tracks.find(t => t.isTranslatable !== false && t.kind !== 'asr') ||
                     tracks.find(t => t.isTranslatable !== false);
             }
-            async function select(code, request) {
+            function chineseTrack(tracks) {
+                const rank = t => {
+                    const tag = t.languageCode?.toLowerCase().replaceAll('_', '-') || '';
+                    if (!/^(zh|cmn|yue)(-|$)/.test(tag)) return 99;
+                    const variant = /-(hans|cn|sg)(-|$)/.test(tag) ? 0 :
+                        /^(zh|cmn)$/.test(tag) ? 1 : 2;
+                    return variant * 2 + Number(t.kind === 'asr');
+                };
+                return tracks.filter(t => !t.translationLanguage && rank(t) < 99)
+                    .sort((a, b) => rank(a) - rank(b))[0];
+            }
+            async function select(code, request, automatic) {
                 currentRequest = request;
                 if (!code) { setTrack({}); return; }
                 if (!valid(code)) return;
                 const report = data => {
-                    if (request === currentRequest) send({type: 'captionResult', request, ...data});
+                    if (request === currentRequest) send({type: 'captionResult', request, code, ...data});
                 };
                 // Let YouTube handle the original click first. Do not override a working choice.
                 await wait(300);
                 if (request !== currentRequest) return;
-                if (!matches(code)) {
+                if (automatic || !matches(code)) {
                     try { player()?.loadModule?.('captions'); } catch {}
-                    try {
-                        if (player()?.isSubtitlesOn?.() === false) player().toggleSubtitlesOn?.();
-                    } catch {}
                     for (let i = 0; i < 8 && !option('tracklist')?.length; i++) {
                         await wait(150);
                         if (request !== currentRequest) return;
                     }
-                    const tracks = option('tracklist');
-                    const source = pick(tracks?.length ? tracks : renderer().captionTracks || [], code);
-                    if (source) {
+                    const tracks = option('tracklist') || [];
+                    const raw = renderer().captionTracks || [];
+                    const chinese = automatic && chineseTrack([...tracks, ...raw]);
+                    if (chinese) code = chinese.languageCode;
+                    const source = chinese || pick(tracks, code) || pick(raw, code);
+                    if (source && (!matches(code) || (chinese && active().translationLanguage))) {
+                        try {
+                            if (player()?.isSubtitlesOn?.() === false) player().toggleSubtitlesOn?.();
+                        } catch {}
                         const base = {...source};
                         delete base.translationLanguage;
                         setTrack(base);
@@ -148,8 +162,8 @@ enum TOSCaptionScript {
                 }
                 report({});
             }
-            window.__smartTubeCaptions = (code, request) => {
-                select(code, request).catch(() => {
+            window.__smartTubeCaptions = (code, request, automatic = false) => {
+                select(code, request, automatic).catch(() => {
                     if (currentRequest === request) send({type: 'captionResult', request});
                 });
             };

@@ -156,6 +156,7 @@ extension PlaybackViewModel {
         isScrubbing = false
         chapters = []
         captionsManager.reset()
+        captionManuallySelected = false
         audioManager.reset()
         endCards = []
 

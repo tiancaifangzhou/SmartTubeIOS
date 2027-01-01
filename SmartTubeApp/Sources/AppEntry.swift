@@ -244,6 +244,7 @@ struct AppEntry: App {
                     #endif
             } else {
                 RootView()
+                    .environment(\.locale, Locale(identifier: "zh-Hans"))
                     .environment(authService)
                     .environment(browseViewModel)
                     .environment(settingsStore)
@@ -473,8 +474,8 @@ struct AppEntry: App {
         let token = authService.accessToken
         guard token != nil else {
             watchLaterAlert = WatchLaterAlert(
-                title: "Sign In Required",
-                message: "Please sign in to save videos to Watch Later."
+                title: "需要登录",
+                message: "请先登录，再将视频保存到稍后观看。"
             )
             return
         }
@@ -486,12 +487,12 @@ struct AppEntry: App {
             do {
                 try await api.addToWatchLater(videoId: videoID)
                 watchLaterAlert = WatchLaterAlert(
-                    title: "Saved to Watch Later",
-                    message: "The video was added to your Watch Later playlist."
+                    title: "已保存到稍后观看",
+                    message: "已将此视频添加到稍后观看列表。"
                 )
             } catch {
                 watchLaterAlert = WatchLaterAlert(
-                    title: "Could Not Save",
+                    title: "保存失败",
                     message: error.localizedDescription
                 )
             }

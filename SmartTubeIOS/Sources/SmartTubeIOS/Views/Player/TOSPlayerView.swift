@@ -325,7 +325,7 @@ public struct TOSPlayerView: View {
                         .frame(width: 0, height: 0)
                         .accessibilityHidden(true)
 
-                    if let cue = vm.translatedCaptions.currentCaptionCue {
+                    if let cue = vm.captionSession.translatedCaptions.currentCaptionCue {
                         CaptionCueView(text: cue.text)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                             .padding(.bottom, controlsVisible ? 88 : 32)
@@ -724,7 +724,7 @@ public struct TOSPlayerView: View {
     }
 
     private func speedLabel(for speed: Double) -> String {
-        speed == 1.0 ? "Normal (1\u{d7})" : String(format: "%.2g\u{d7}", speed)
+        speed == 1.0 ? "正常 (1×)" : String(format: "%.2g\u{d7}", speed)
     }
 
     // MARK: - More menu (Like/Dislike, Sleep Timer, Share, Comments)
@@ -747,7 +747,7 @@ public struct TOSPlayerView: View {
                     vm.like()
                 } label: {
                     Label(
-                        vm.likeStatus == .like ? "Liked" : "Like",
+                        vm.likeStatus == .like ? "已赞" : "赞",
                         systemImage: vm.likeStatus == .like ? "hand.thumbsup.fill" : "hand.thumbsup")
                 }
                 .accessibilityIdentifier("tosPlayer.moreMenu.likeRow")
@@ -756,7 +756,7 @@ public struct TOSPlayerView: View {
                     vm.dislike()
                 } label: {
                     Label(
-                        vm.likeStatus == .dislike ? "Disliked" : "Dislike",
+                        vm.likeStatus == .dislike ? "已点踩" : "踩",
                         systemImage: vm.likeStatus == .dislike ? "hand.thumbsdown.fill" : "hand.thumbsdown")
                 }
                 .accessibilityIdentifier("tosPlayer.moreMenu.dislikeRow")
@@ -838,8 +838,8 @@ public struct TOSPlayerView: View {
     }
 
     private func sleepTimerLabel(vm: TOSPlayerViewModel) -> String {
-        guard let minutes = vm.sleepTimerMinutes else { return "Sleep Timer" }
-        return "Sleep Timer (\(minutes)m)"
+        guard let minutes = vm.sleepTimerMinutes else { return "睡眠定时器" }
+        return "睡眠定时器（\(minutes) 分钟）"
     }
 
     // MARK: - Comments overlay
@@ -969,29 +969,29 @@ public struct TOSPlayerView: View {
 
     private func skippedLabel(for category: SponsorSegment.Category) -> String {
         switch category {
-        case .sponsor: return "Skipped Sponsor"
-        case .selfPromo: return "Skipped Self-Promo"
-        case .interaction: return "Skipped Interaction"
-        case .intro: return "Skipped Intro"
-        case .outro: return "Skipped Outro"
-        case .preview: return "Skipped Preview"
-        case .filler: return "Skipped Filler"
-        case .musicOfftopic: return "Skipped Music"
-        case .poiHighlight: return "Skipped to Highlight"
+        case .sponsor: return "已跳过赞助片段"
+        case .selfPromo: return "已跳过自我推广"
+        case .interaction: return "已跳过互动提醒"
+        case .intro: return "已跳过片头"
+        case .outro: return "已跳过片尾"
+        case .preview: return "已跳过预告"
+        case .filler: return "已跳过闲聊"
+        case .musicOfftopic: return "已跳过音乐"
+        case .poiHighlight: return "已跳到精彩片段"
         }
     }
 
     private func skipLabel(for category: SponsorSegment.Category) -> String {
         switch category {
-        case .sponsor: return "Skip Sponsor"
-        case .selfPromo: return "Skip Self-Promo"
-        case .interaction: return "Skip Interaction"
-        case .intro: return "Skip Intro"
-        case .outro: return "Skip Outro"
-        case .preview: return "Skip Preview"
-        case .filler: return "Skip Filler"
-        case .musicOfftopic: return "Skip Music"
-        case .poiHighlight: return "Skip to Highlight"
+        case .sponsor: return "跳过赞助片段"
+        case .selfPromo: return "跳过自我推广"
+        case .interaction: return "跳过互动提醒"
+        case .intro: return "跳过片头"
+        case .outro: return "跳过片尾"
+        case .preview: return "跳过预告"
+        case .filler: return "跳过闲聊"
+        case .musicOfftopic: return "跳过音乐"
+        case .poiHighlight: return "跳到精彩片段"
         }
     }
 }
