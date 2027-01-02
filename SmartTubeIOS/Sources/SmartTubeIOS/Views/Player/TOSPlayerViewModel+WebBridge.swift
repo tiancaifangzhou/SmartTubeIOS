@@ -203,6 +203,9 @@ extension TOSPlayerViewModel {
             let s = (json["state"] as? Int) ?? 999
             currentTime = t
             #if os(iOS)
+            if !hasVideoFrame, json["hasVideoFrame"] as? Bool == true {
+                hasVideoFrame = true
+            }
             updateCaptions(at: t)
             #endif
             // "ready" fires on the very first poll, before video.duration has

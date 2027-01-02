@@ -127,6 +127,43 @@ struct EmbedCaptionSessionTests {
         #expect(!session.usesDeviceTranslation)
     }
 
+    @Test func automaticRetriesCloudOnceBeforeAllowingDeviceTranslation() {
+        let session = EmbedCaptionSession()
+        session.choose(.automatic)
+        let first = session.translationRequest
+        session.translationState = .live
+        session.receiveLine("English", source: "en", time: 0)
+        session.cloudIssue = .empty
+        #expect(session.beginAutomaticCloudRetry())
+        #expect(session.automatic)
+        #expect(session.translationRequest == first + 1)
+        #expect(session.translationCode == "zh-Hans")
+        #expect(session.liveText == "English")
+        #expect(!session.usesDeviceTranslation)
+        session.translationState = .live
+        #expect(!session.beginAutomaticCloudRetry())
+        #expect(!session.usesDeviceTranslation)
+        session.cloudFailed = true
+        if #available(iOS 18, *) { #expect(session.usesDeviceTranslation) }
+        session.choose(.automatic)
+        #expect(!session.retriedCloud)
+        #expect(!session.cloudFailed)
+    }
+
+    @Test func automaticRetryRespectsLimitsAndExplicitSelections() {
+        let session = EmbedCaptionSession()
+        session.choose(.automatic)
+        session.cloudIssue = .limited
+        #expect(!session.beginAutomaticCloudRetry())
+        for choice in [EmbedCaptionSession.Choice.off, .language("zh-Hans"), .device, .original] {
+            session.choose(choice)
+            let request = session.translationRequest
+            #expect(!session.beginAutomaticCloudRetry())
+            #expect(session.translationRequest == request)
+            #expect(session.choice == choice)
+        }
+    }
+
     @Test func manualCloudRetryDoesNotSwitchBackToDevice() {
         let session = EmbedCaptionSession()
         session.choose(.device)

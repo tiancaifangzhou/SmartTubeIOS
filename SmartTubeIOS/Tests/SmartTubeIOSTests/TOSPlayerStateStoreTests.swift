@@ -1,5 +1,7 @@
 #if os(iOS)
 import XCTest
+import UIKit
+import WebKit
 import Testing
 import SmartTubeIOSCore
 @testable import SmartTubeIOS
@@ -60,6 +62,56 @@ struct TOSPlayerReplacementTests {
         store.stop()
         #expect(current.isRetired)
         #expect(store.vm == nil)
+    }
+
+    @Test func onlyCurrentPresentationCanMoveTheWebViewOrChangeTouches() throws {
+        let store = TOSPlayerStateStore()
+        defer { store.stop() }
+        let video = Video(id: "a", title: "A", channelTitle: "Channel")
+        store.play(video: video, api: InnerTubeAPI())
+        let player = try #require(store.vm)
+        let web = player.webView
+        let full = UIView()
+        let mini = UIView()
+        store.attachPlayer(web, to: full, for: .fullScreen)
+        store.minimize()
+        store.attachPlayer(web, to: mini, for: .miniPlayer)
+        store.attachPlayer(web, to: full, for: .fullScreen)
+        #expect(web.superview === mini)
+        #expect(!web.isUserInteractionEnabled)
+
+        store.expand()
+        store.attachPlayer(web, to: full, for: .fullScreen)
+        store.attachPlayer(web, to: mini, for: .miniPlayer)
+        #expect(web.superview === full)
+        #expect(web.isUserInteractionEnabled)
+        #expect(store.vm === player)
+    }
+
+    @Test func retryReplacesOnlyTheFailedSessionAndIgnoresLateUpdates() throws {
+        let store = TOSPlayerStateStore()
+        defer { store.stop() }
+        let video = Video(id: "a", title: "A", channelTitle: "Channel")
+        store.play(video: video, api: InnerTubeAPI(), incognito: true)
+        let old = try #require(store.vm)
+        let full = UIView()
+        store.attachPlayer(old.webView, to: full, for: .fullScreen)
+        store.retryPlayback(old)
+        let current = try #require(store.vm)
+        #expect(current !== old)
+        #expect(current.isIncognito)
+        #expect(old.isRetired)
+        #expect(store.history.isEmpty)
+        store.attachPlayer(current.webView, to: full, for: .fullScreen)
+        store.attachPlayer(old.webView, to: full, for: .fullScreen)
+        store.retryPlayback(old)
+        #expect(store.vm === current)
+        #expect(old.webView.superview == nil)
+        #expect(current.webView.superview === full)
+        store.minimize()
+        store.retryPlayback(current)
+        #expect(store.presentation == .miniPlayer)
+        #expect(store.vm === current)
     }
 }
 #endif

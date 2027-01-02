@@ -74,9 +74,8 @@ public struct TOSPlayerView: View {
     @State private var reportSegmentAlert: DownloadAlertItem?
 
     #if os(iOS)
-    /// Controls (back button, speed, more) are hidden on initial load and auto-hide
-    /// after `controlsHideDelay` seconds when shown. Video-surface taps show
-    /// them together with the embedded player controls without changing playback.
+    /// Keep the native controls available during startup even if the web
+    /// player cannot dispatch taps. Normal auto-hide starts after the first frame.
     @State private var controlsVisible = false
     @State private var showPlaybackSettings = false
     @State private var controlsHideTask: Task<Void, Never>? = nil
@@ -188,39 +187,23 @@ public struct TOSPlayerView: View {
                     Color.black.ignoresSafeArea()
 
                     // MARK: WKWebView layer
-                    YouTubeWebPlayerView(
-                        webView: vm.webView,
-                        onWindowReady: { [weak vm] in
-                            // Defer the IFrame load until the WKWebView is actually
-                            // in a visible window. The cover-present animation that
-                            // brings the TOS player onto screen (triggered by the
-                            // --uitesting-deeplink-video arg) sets the WKWebView's
-                            // document.hidden=true while it animates in. YouTube's
-                            // player-config check has a 5s server-side timeout; if
-                            // the page is still hidden when the check runs, it
-                            // times out → error 153 every time. Waiting for the
-                            // window-ready callback ensures the IFrame loads
-                            // against a visible page.
-                            vm?.startIfNeededWhenWindowReady()
-                        }
-                    )
-                    .ignoresSafeArea()
-                    #if os(iOS)
-                    .id(ObjectIdentifier(vm))
-                    .onAppear { applyWebViewInsetBehavior(vm.webView, insets: geo.safeAreaInsets) }
-                    .onChange(of: geo.safeAreaInsets) { _, insets in
-                        applyWebViewInsetBehavior(vm.webView, insets: insets)
+                    #if os(macOS)
+                    YouTubeWebPlayerView(webView: vm.webView) { [weak vm] in
+                        vm?.startIfNeededWhenWindowReady()
                     }
-                    #endif
+                    .ignoresSafeArea()
+                    #else
+                    TOSWebPlayerHost(store: tosState, webView: vm.webView, presentation: .fullScreen)
+                        .ignoresSafeArea()
+                        .id(ObjectIdentifier(vm))
+                        .onAppear { applyWebViewInsetBehavior(vm.webView, insets: geo.safeAreaInsets) }
+                        .onChange(of: geo.safeAreaInsets) { _, insets in
+                            applyWebViewInsetBehavior(vm.webView, insets: insets)
+                        }
 
-                    #if os(iOS)
-                    // Keep WebKit visible for YouTube's player checks, but cover its
-                    // white startup paints with a video-appropriate background.
-                    if !vm.isReady {
-                        Color.black
-                            .ignoresSafeArea()
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
+                    if !vm.hasVideoFrame {
+                        TOSStartupOverlay(vm: vm) { tosState.retryPlayback(vm) }
+                            .id(ObjectIdentifier(vm))
                     }
                     #endif
 
@@ -261,8 +244,8 @@ public struct TOSPlayerView: View {
                     // status bar — see backButton's doc comment for why `topInset` must
                     // NOT be added here too.
                     backButton(vm: vm)
-                        .opacity(controlsVisible ? 1 : 0)
-                        .allowsHitTesting(controlsVisible)
+                        .opacity(controlsVisible || !vm.hasVideoFrame ? 1 : 0)
+                        .allowsHitTesting(controlsVisible || !vm.hasVideoFrame)
                     #endif
 
                     // MARK: SponsorBlock skip toast (bottom-centre)
@@ -309,7 +292,7 @@ public struct TOSPlayerView: View {
                 .accessibilityIdentifier("tosPlayer.stateLabel")
                 .accessibilityHidden(false)
             }
-            .onAppear {
+            .task(id: ObjectIdentifier(vm)) {
                 vm.updateSettings(store.settings)
                 // #51/#78: without this, WatchtimeTracker's pings carry no auth
                 // header even for signed-in users, so playback through the TOS
@@ -318,20 +301,9 @@ public struct TOSPlayerView: View {
                 // in PlayerView+Lifecycle.swift, never ported to TOS.
                 let accessToken = authService.accessToken
                 let sapisid = authService.sapisid
-                Task { @MainActor in
-                    await vm.prepareAuthentication(token: accessToken, sapisid: sapisid)
-                    vm.startIfNeeded()
-                }
-                // The IFrame load is deferred to YouTubeWebPlayerView's window-ready
-                // callback (see UIViewRepresentable Coordinator in this file), which
-                // fires once the WKWebView is in a key window after the cover-present
-                // animation has finished. Calling startIfNeededWhenWindowReady from
-                // a Task @MainActor here was unreliable — the Task was being
-                // cancelled by SwiftUI's re-render cycle before the sleep
-                // completed. The window callback schedules a session-owned task
-                // inside the view model, which isn't subject to view-lifecycle
-                // cancellation. startIfNeeded() (without "WhenWindowReady") is a
-                // no-op fallback kept for safety in case the callback is missed.
+                await vm.prepareAuthentication(token: accessToken, sapisid: sapisid)
+            }
+            .onAppear {
                 #if os(iOS)
                 // Show controls briefly on first appear so the back button is tappable
                 // without the user having to tap the player area first. The 4s auto-hide
@@ -437,10 +409,11 @@ public struct TOSPlayerView: View {
                     withAnimation(.easeInOut(duration: 0.2)) { controlsVisible = false }
                 }
             }
-            // Show controls briefly whenever a new video loads via navigation
-            // (tosState.vm is replaced by TOSPlayerStateStore.play). Without this the
-            // controls stay hidden if the user swiped while they were already hidden.
-            .onChange(of: vm.videoId) { _, _ in
+            .onChange(of: vm.hasVideoFrame) { _, ready in
+                if ready { showControls() }
+            }
+            // A retry can replace the entire session without changing the video ID.
+            .onChange(of: ObjectIdentifier(vm)) { _, _ in
                 showPlaybackSettings = false
                 showControls()
             }
@@ -942,6 +915,46 @@ public struct TOSPlayerView: View {
     }
 }
 
+#if os(iOS)
+private enum PlaybackTuning {
+    static let startupRetryDelay: Duration = .seconds(8)
+}
+
+/// Keep recovery independent of WebKit taps. A slow connection can finish
+/// loading normally without a forced reload or an interruption to playback.
+private struct TOSStartupOverlay: View {
+    let vm: TOSPlayerViewModel
+    let retry: () -> Void
+    @State private var delayed = false
+
+    var body: some View {
+        ZStack {
+            if delayed || vm.playerError != nil {
+                HStack(spacing: 16) {
+                    Text(vm.playerError == nil ? "视频加载较慢" : "视频加载失败")
+                        .foregroundStyle(.white)
+                    Button("重新加载", action: retry)
+                        .buttonStyle(.borderedProminent)
+                }
+                .padding(12)
+                .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 14))
+                .padding(.bottom, 96)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            } else if !vm.isReady {
+                Color.black.ignoresSafeArea().allowsHitTesting(false)
+                ProgressView().tint(.white).allowsHitTesting(false)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(delayed || vm.playerError != nil)
+        .task {
+            do { try await Task.sleep(for: PlaybackTuning.startupRetryDelay) } catch { return }
+            delayed = true
+        }
+    }
+}
+#endif
+
 // MARK: - YouTubeWebPlayerView (NSViewRepresentable)
 
 /// Wraps the `WKWebView` owned by `TOSPlayerViewModel` in a platform view
@@ -962,114 +975,6 @@ private struct YouTubeWebPlayerView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: WKWebView, context: Context) {}
-}
-#else
-/// Hosts the WKWebView inside a container with Auto Layout constraints, mirroring
-/// FullScreenPlayerLayerView's transplant pattern for PersistentPlayerHostView.
-/// The webView is owned by TOSPlayerViewModel (which outlives this representable's
-/// lifecycle), so when this view is dismissed and TOSMiniPlayerLayerView's container
-/// calls addSubview(webView), UIKit automatically removes it from this container —
-/// no explicit removeFromSuperview needed on dismiss. updateUIView re-attaches the
-/// webView here if it was transplanted away and is now expanding back to full screen.
-private struct YouTubeWebPlayerView: UIViewRepresentable {
-    let webView: WKWebView
-    /// Fires when the container view is added to a visible window (i.e. the
-    /// cover-present animation has finished and the WKWebView is actually
-    /// on-screen). TOSPlayerView passes a closure that calls
-    /// `vm.startIfNeededWhenWindowReady()` from here instead of from
-    /// `.onAppear` — the .onAppear fires during the cover-present animation
-    /// (while the WKWebView is still hidden), and YouTube's IFrame refuses
-    /// to start its 5s player-config check against a hidden document (error
-    /// 153 every time). Waiting for window-ready ensures the IFrame loads
-    /// against a visible page.
-    let onWindowReady: (() -> Void)?
-
-    func makeCoordinator() -> Coordinator { Coordinator(onWindowReady: onWindowReady) }
-
-    final class Coordinator: NSObject, @unchecked Sendable {
-        let onWindowReady: (() -> Void)?
-        private var observer: NSObjectProtocol?
-        private let stateLock = NSLock()
-        fileprivate var hasFired: Bool {
-            stateLock.lock()
-            defer { stateLock.unlock() }
-            return _hasFired
-        }
-        fileprivate func setHasFired(_ v: Bool) {
-            stateLock.lock()
-            _hasFired = v
-            stateLock.unlock()
-        }
-        private var _hasFired = false
-        init(onWindowReady: (() -> Void)?) {
-            self.onWindowReady = onWindowReady
-        }
-        deinit {
-            if let observer { NotificationCenter.default.removeObserver(observer) }
-        }
-        /// Called by the container view when it gets added to a window that
-        /// is on-screen. The notification approach beats overriding
-        /// `didMoveToWindow` because the container's own override would
-        /// otherwise have to forward the call up the responder chain.
-        func attach(to view: UIView) {
-            guard observer == nil else { return }
-            observer = NotificationCenter.default.addObserver(
-                forName: UIWindow.didBecomeKeyNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self, weak view] _ in
-                Task { @MainActor [weak self, weak view] in
-                    guard let self, let view else { return }
-                    // Only fire if the view is actually in the key window.
-                    guard view.window?.isKeyWindow == true else { return }
-                    if self.hasFired { return }
-                    self.setHasFired(true)
-                    self.onWindowReady?()
-                }
-            }
-        }
-    }
-
-    func makeUIView(context: Context) -> UIView {
-        tosViewLog.notice("[TOSView] YouTubeWebPlayerView.makeUIView called")
-        let container = UIView()
-        container.backgroundColor = .black
-        attach(to: container)
-        // No window-key notification observation here — the window is
-        // already key when the WKWebView is added to it (the cover-present
-        // animation runs in a key window, not a window that's about to
-        // become key), so `UIWindow.didBecomeKeyNotification` never fires.
-        // The startup delay inside TOSPlayerViewModel.startIfNeededWhenWindowReady
-        // is the actual delay that lets the cover-present complete before
-        // loadEmbed runs.
-        if let cb = onWindowReady {
-            DispatchQueue.main.async { cb() }
-        }
-        return container
-    }
-
-    func updateUIView(_ uiView: UIView, context: Context) {
-        if webView.superview !== uiView {
-            attach(to: uiView)
-        }
-        // No fire-from-here — the makeUIView async already schedules the
-        // load, and updateUIView can fire before the view is actually visible
-        // (the view is in a window but the cover-present animation is still
-        // running, so document.hidden=true).
-    }
-
-    private func attach(to container: UIView) {
-        webView.scrollView.isScrollEnabled = false
-        webView.isUserInteractionEnabled = true
-        webView.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(webView)
-        NSLayoutConstraint.activate([
-            webView.topAnchor.constraint(equalTo: container.topAnchor),
-            webView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            webView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-        ])
-    }
 }
 #endif
 

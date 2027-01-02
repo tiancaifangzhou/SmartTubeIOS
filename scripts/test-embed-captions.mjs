@@ -8,7 +8,7 @@ const source = readFileSync(new URL('../SmartTubeIOS/Sources/SmartTubeIOS/Views/
     import.meta.url), 'utf8').split('#"""')[1].split('"""#')[0];
 
 function embed({ reject = false, empty = false, disabled = false, extra = [], rendered = '你好',
-    initial = {}, resources = [], respond, onWait, currentTime = 2588, raw = true, list = true, captionNode, textTracks = [] } = {}) {
+    initial = {}, resources = [], respond, onDelay, onWait, currentTime = 2588, raw = true, list = true, captionNode, textTracks = [] } = {}) {
     const messages = [], requests = [], changes = [];
     const track = {languageCode: 'en', kind: 'asr', isTranslatable: true,
         baseUrl: 'https://www.youtube.com/api/timedtext?lang=en&kind=asr&sig=A%2BB&fmt=srv3'};
@@ -29,26 +29,29 @@ function embed({ reject = false, empty = false, disabled = false, extra = [], re
     const window = {__nativeYTCallback: {postMessage: raw => messages.push(JSON.parse(raw))}};
     if (captionNode) Object.assign(window, {innerWidth: 1024, innerHeight: 768,
         getComputedStyle: node => node.style});
-    runInNewContext(source, {window, URL, AbortSignal, location: new URL('https://www.youtube.com/embed/abc'),
+    runInNewContext(source, {window, URL, AbortSignal, AbortController, location: new URL('https://www.youtube.com/embed/abc'),
         document: {getElementById: () => player, addEventListener: (_, fn) => { click = fn; },
             querySelectorAll: selector => selector === '.ytp-caption-segment' ? [{...captionNode, textContent: rendered}] : [],
             querySelector: s => s === 'video' ? video : null},
         performance: {getEntriesByType: () => resources.map(name => ({name}))},
         setInterval: (fn, ms) => { if (ms === 250) tick = fn; return ms; },
         clearInterval: ms => { if (ms === 250) tick = null; }, setTimeout: (fn, ms) => {
+            onDelay?.(ms);
+            // Drain the microtasks of a fast response before the player starts.
+            if (ms === 120) return setImmediate(fn);
             // Count the cue poll only. A concurrent network retry has its own timer.
             if (ms === 250) rendered = onWait?.({ms, active, video}) ?? rendered;
             fn();
-        }, fetch: async url => {
+        }, fetch: async (url, options) => {
             requests.push(url.href);
-            if (respond) return respond(url);
+            if (respond) return respond(url, options);
             return {ok: true, text: async () => empty ? '' : 'WEBVTT\n\n00:00.000 --> 00:02.000\n你好'};
         }});
     return {messages, requests, changes, select: window.__smartTubeCaptions,
         device: window.__smartTubeLive, original: window.__smartTubeOriginal,
         show: text => { rendered = text; tick?.(); }, tap: textContent => click({target: {textContent}})};
 }
-const settle = () => new Promise(resolve => setImmediate(resolve));
+const settle = () => new Promise(resolve => setImmediate(() => setImmediate(resolve)));
 
 test('gear menu only routes language taps in auto-translate context', () => {
     const e = embed();
@@ -255,7 +258,7 @@ test('WebKit hidden active caption cues can feed device translation', async () =
 
 test('turning Off during a pending network response prevents a stale overlay', async () => {
     let finish;
-    const e = embed({respond: () => new Promise(resolve => { finish = resolve; })});
+    const e = embed({rendered:'source', respond: () => new Promise(resolve => { finish = resolve; })});
     e.select('zh-Hans', 26, true);
     await settle();
     e.select('', 27);
@@ -337,7 +340,7 @@ test('original mode exits live translation and strips the translated track', asy
 
 test('device to automatic to off invalidates both timers and pending Chinese text', async () => {
     let finish;
-    const e = embed({respond: () => new Promise(resolve => { finish = resolve; })});
+    const e = embed({rendered:'source', respond: () => new Promise(resolve => { finish = resolve; })});
     e.device(36);
     e.show('device');
     e.select('zh-Hans', 37, true);
@@ -385,7 +388,7 @@ test('explicit cloud selection can use the YouTube translator after device mode,
 test('late cloud result cannot override device selection or a native overlay', async () => {
     for (const device of [true, false]) {
         let finish;
-        const e = embed({respond: () => new Promise(resolve => { finish = resolve; })});
+        const e = embed({rendered:'source', respond: () => new Promise(resolve => { finish = resolve; })});
         e.select('zh-Hans', 44);
         await settle();
         if (device) e.device(45);
@@ -396,6 +399,61 @@ test('late cloud result cannot override device selection or a native overlay', a
         e.show('new source');
         assert.equal(e.messages.at(-1).request, device ? 45 : 44);
     }
+});
+
+test('the player can win before a stalled file in automatic, manual and retry modes', async () => {
+    for (const [automatic, retry] of [[true,false], [false,false], [false,true]]) {
+        let finish, signal, elapsed = 0;
+        const e = embed({list:false, rendered:'English',
+            onDelay: ms => { elapsed += ms; },
+            respond: (_, options) => {
+                signal = options.signal;
+                return new Promise(resolve => { finish = resolve; });
+            },
+            onWait: ({active}) => active.translationLanguage ? '播放器先返回中文' : 'English'});
+        e.select('zh-Hans', 90, automatic, retry);
+        await settle();
+        assert.equal(e.messages.at(-1).enabled, true);
+        assert.ok(elapsed <= 400, 'no tracklist, retry or network timeout delay with metadata ready');
+        assert.equal(signal.aborted, true);
+        finish({ok:true, text:async () => vttAtResume});
+        await settle();
+        assert.equal(e.requests.length, 1);
+        assert.deepEqual(e.messages.map(m => m.enabled), [undefined, true]);
+    }
+});
+
+test('a slow file can still win while the player waits for its first translated line', async () => {
+    let finish, polls = 0;
+    const e = embed({rendered:'source', respond: () => new Promise(resolve => { finish = resolve; }),
+        onWait: ({active}) => {
+            if (active.translationLanguage && ++polls === 1) finish({ok:true, text:async () => vttAtResume});
+        }});
+    e.select('zh-Hans', 91, true);
+    await settle();
+    assert.ok(polls > 0 && polls < 10);
+    assert.equal(e.requests.length, 1);
+    assert.match(e.messages.at(-1).vtt || '', /恢复后的中文/);
+    assert.equal(e.changes.at(-1).translationLanguage, undefined);
+    assert.ok(!e.messages.some(m => m.cloudFailed || m.enabled));
+});
+
+test('a slow download is cancelled when the user switches to original subtitles', async () => {
+    let signal, finish;
+    const e = embed({rendered:'source', respond: (_, options) => {
+        signal = options.signal;
+        return new Promise(resolve => { finish = resolve; });
+    }});
+    e.select('zh-Hans', 92, true);
+    await settle();
+    assert.equal(signal.aborted, false);
+    assert.equal(e.requests.length, 1);
+    e.original(93);
+    assert.equal(signal.aborted, true);
+    finish({ok:true, text:async () => vttAtResume});
+    await settle();
+    assert.deepEqual(e.messages.map(m => m.sourceOnly), [true]);
+    assert.equal(e.changes.at(-1).translationLanguage, undefined);
 });
 
 test('automatic cloud selection waits for a Chinese cue arriving 4.5s after track activation', async () => {
@@ -648,4 +706,46 @@ test('cloud failure descriptions contain no URLs and clear after a successful re
         assert.match(e.messages.at(-1).vtt,/恢复后的中文/);
         assert.equal(e.messages.at(-1).issue,undefined);
     }
+});
+
+test('the automatic cloud retry refreshes an empty response while retaining the original', async () => {
+    let ready=false;
+    const e=embed({rendered:'source',currentTime:0,respond:(url,options)=>({ok:true,text:async()=>
+        ready && options?.cache==='no-cache' ? 'WEBVTT\n\n00:00.000 --> 00:03.000\n开头译文' : ''})});
+    e.select('zh-Hans',80,true);
+    await settle();
+    assert.ok(e.messages.some(m=>m.request===80 && m.cloudFailed));
+    ready=true;
+    e.select('zh-Hans',81,false,true);
+    await settle();
+    const results=e.messages.filter(m=>m.request===81);
+    assert.ok(results[0].sourceOnly);
+    assert.match(results.at(-1).vtt || '',/开头译文/);
+    assert.equal(e.changes.at(-1).translationLanguage,undefined);
+});
+
+test('a broken original Chinese track cannot trap the automatic cloud retry', async () => {
+    for(const languageCode of ['zh-Hans','zh-Hant']) {
+        const extra=[{languageCode,baseUrl:'https://www.youtube.com/api/timedtext?v=abc&lang='+languageCode}];
+        const e=embed({extra,rendered:'English',respond:url=>({ok:true,text:async()=>
+            url.searchParams.get('lang')==='en' && url.searchParams.get('tlang')==='zh-Hans' ? vttAtResume : ''})});
+        e.select('zh-Hans',82,true);
+        await settle();
+        assert.equal(e.changes[0].languageCode,languageCode);
+        assert.ok(!e.messages.some(m=>m.vtt || m.enabled));
+        e.select('zh-Hans',83,false,true);
+        await settle();
+        assert.match(e.messages.at(-1).vtt || '',/恢复后的中文/);
+    }
+});
+
+test('a failed automatic cloud retry does not schedule a third attempt on each source line', async () => {
+    const e=embed({rendered:'source',empty:true});
+    e.select('zh-Hans',84,false,true);
+    await settle();
+    assert.equal(e.messages.at(-1).cloudFailed,true);
+    const count=e.requests.length;
+    e.show('next line');
+    await settle();
+    assert.equal(e.requests.length,count);
 });

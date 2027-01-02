@@ -155,10 +155,6 @@ public final class TOSPlayerStateStore {
         tosStoreLog.notice(
             "[TOSPlayerStateStore] play — id=\(video.id) currentPresentation=\(String(describing: self.presentation))")
 
-        // Whether the full-screen player is already showing (swipe navigation, or a deep
-        // link / widget tap while watching): its view is not re-created for the new vm.
-        let playerAlreadyOnScreen = presentation == .fullScreen && vm != nil
-
         if vm?.videoId == video.id, presentation == .miniPlayer {
             // Same video minimized — just re-expand.
             expand()
@@ -207,11 +203,12 @@ public final class TOSPlayerStateStore {
         self.presentation = .fullScreen
         setActive()
         tosStoreLog.notice("[TOSPlayerStateStore] play — presentation set to .fullScreen, vm created for \(video.id)")
-        // A swap inside an existing cover can start loading immediately.
-        // The VM guards against a second start when the new web view attaches.
-        if playerAlreadyOnScreen {
-            newVM.startIfNeededWhenWindowReady()
-        }
+        // TOSWebPlayerHost starts each session once its web view is in the window.
+    }
+
+    func retryPlayback(_ failed: TOSPlayerViewModel) {
+        guard presentation == .fullScreen, vm === failed, let currentVideo else { return }
+        play(video: currentVideo, api: failed.api, incognito: failed.isIncognito)
     }
 
     /// Pops and returns the most recent video from the swipe-navigation history,
@@ -234,7 +231,7 @@ public final class TOSPlayerStateStore {
             "[TOSPlayerStateStore] minimize — presentation set to .miniPlayer, dismissPlayerAction=\(action != nil)")
         action?()
 
-        // Defense-in-depth: TOSMiniPlayerLayerView transplants the WKWebView into the
+        // Defense-in-depth: TOSWebPlayerHost transplants the WKWebView into the
         // mini-player container so the embedded <video> stays attached to the window
         // (visibilityState remains 'visible'). But a brief detach can still occur during
         // the SwiftUI/UIKit transition, which pauses the embedded YouTube player. If

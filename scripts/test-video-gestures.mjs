@@ -829,3 +829,52 @@ test('WebKit key values still work when the physical key code is missing', () =>
         assert.ok(!e.emit('keydown','',{key:' ',target:{isContentEditable:true}}).stopped);
     }
 });
+
+test('the ready event and an advancing playhead cannot confirm a frame before presentation', () => {
+    const e = fixture();
+    let present;
+    e.video.requestVideoFrameCallback = fn => { present = fn; };
+    usePlayerPoll(e);
+    const tick = () => {
+        e.window.tick();
+        return e.messages.filter(m => m.type === 'tick').at(-1).hasVideoFrame;
+    };
+    e.video.readyState = 0;
+    assert.equal(tick(), false);
+    assert.ok(e.messages.some(m => m.type === 'ready'));
+    e.video.currentTime = 3;
+    e.video.readyState = 4;
+    assert.equal(tick(), false);
+    present();
+    e.document.hidden = true;
+    assert.equal(tick(), false);
+    e.document.hidden = false;
+    e.video.getBoundingClientRect = () => ({width:0, height:0});
+    assert.equal(tick(), false);
+    e.video.getBoundingClientRect = () => ({width:1024, height:768});
+    e.ctx.getComputedStyle = () => ({opacity:'0'});
+    assert.equal(tick(), false);
+    e.ctx.getComputedStyle = () => ({opacity:'1'});
+    assert.equal(tick(), true);
+});
+
+test('frame detection without a compositor callback needs both video data and dimensions', () => {
+    const e = fixture();
+    usePlayerPoll(e);
+    e.video.videoWidth = 0;
+    e.window.tick();
+    e.video.videoWidth = 1920;
+    e.video.readyState = 1;
+    e.window.tick();
+    e.video.readyState = 2;
+    e.window.tick();
+    assert.deepEqual(e.messages.filter(m => m.type === 'tick').map(m => m.hasVideoFrame), [false,false,true]);
+});
+
+test('a nested non-player document cannot claim readiness or report the first frame', () => {
+    const e = fixture();
+    e.ctx.location = new URL('https://www.youtube.com/other');
+    usePlayerPoll(e);
+    e.window.tick?.();
+    assert.ok(!e.messages.some(m => m.type === 'ready' || m.type === 'tick'));
+});

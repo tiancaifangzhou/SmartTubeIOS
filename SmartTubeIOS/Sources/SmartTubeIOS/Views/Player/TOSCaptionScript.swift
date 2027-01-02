@@ -79,6 +79,11 @@ enum TOSCaptionScript {
             }, true);
 
             let currentRequest = null;
+            let download;
+            function cancelDownload() {
+                download?.abort();
+                download = null;
+            }
             // Only a short error category crosses the bridge, never a caption URL.
             let cloudIssue = '';
             function noteIssue(request, issue) {
@@ -144,6 +149,7 @@ enum TOSCaptionScript {
             }
             function activateOriginal(request, preferred) {
                 cancelLive();
+                cancelDownload();
                 currentRequest = request;
                 const tracks = [...trackList(), ...(renderer().captionTracks || [])].filter(t => !t.translationLanguage);
                 const base = preferred || tracks.find(t => t.isDefault) || tracks.find(t => t.kind === 'asr') ||
@@ -213,15 +219,30 @@ enum TOSCaptionScript {
             }
             // A selected YouTube track can precede the first cue by several
             // seconds. Keep it active while retrying the timed-text endpoint.
-            async function verifyCloud(code, request, source) {
+            async function verifyCloud(code, request, source, refreshed) {
                 const target = languages().find(t => t.languageCode === code) || {languageCode: code};
                 const apply = () => setTrack({...source, translationLanguage: target});
                 const verified = () => matches(code) && hasHan(readLine());
-                const pollMs = 250, retryMs = 3000, playingMs = 8000, limitMs = 18000;
-                let played = 0, stalled = 0, retry, recovered;
+                const pollMs = 250, retryMs = 1500, playingMs = 8000, limitMs = 18000;
+                let played = 0, stalled = 0, pending, recovered;
+                // A fast file avoids a visible CC switch. Otherwise let the player
+                // translate while timed text is still in flight.
+                const load = async refresh => {
+                    pending = true;
+                    recovered = await translatedText(code, request, source, refresh);
+                    pending = false;
+                };
+                let file = load(refreshed);
+                await Promise.race([file, wait(120)]);
+                if (request !== currentRequest) return;
+                if (recovered) return {vtt: recovered};
                 apply();
                 for (let elapsed = pollMs; elapsed <= limitMs && played < playingMs; elapsed += pollMs) {
-                    await wait(pollMs);
+                    // A ready file can be handed off between player polls. Empty
+                    // responses must not shorten the time allowed for speech.
+                    const tick = wait(pollMs);
+                    if (pending) await Promise.race([file, tick]);
+                    if (!recovered) await tick;
                     if (request !== currentRequest) return;
                     const selected = matches(code);
                     const line = selected ? readLine() : '';
@@ -234,20 +255,23 @@ enum TOSCaptionScript {
                         stalled = 0;
                         if (!selected || line) played += pollMs;
                     } else if ((stalled += pollMs) >= 12000) break;
-                    if (elapsed === retryMs) {
-                        // Do not restart an accepted track during a silent gap.
-                        if (!selected) apply();
-                        retry = translatedText(code, request, source, true).then(text => { recovered = text; });
+                    // Keep an accepted track through silent gaps. Refresh a failed
+                    // file once, without duplicating an outstanding download.
+                    if (elapsed === retryMs && !selected) apply();
+                    if (elapsed >= retryMs && !pending && !refreshed && cloudIssue !== 'limited') {
+                        refreshed = true;
+                        file = load(true);
                     }
                 }
                 // Never declare failure while the last cloud request is pending.
-                await retry;
+                await file;
                 if (request !== currentRequest) return;
                 if (verified()) return {enabled: true};
                 return recovered ? {vtt: recovered} : {cloudFailed: true};
             }
-            async function select(code, request, automatic) {
+            async function select(code, request, automatic, retryCloud) {
                 cancelLive();
+                cancelDownload();
                 cloudIssue = '';
                 if (!code && request === currentRequest) measureCaptions();
                 currentRequest = request;
@@ -268,8 +292,9 @@ enum TOSCaptionScript {
                     if (!data.vtt && !data.enabled && !data.sourceOnly && cloudIssue) data.issue = cloudIssue;
                     send({type: 'captionResult', request, code, ...data});
                 };
-                // Let YouTube handle the original click first. Do not override a working choice.
-                await wait(300);
+                // Yield to the click handler, but don't delay Chinese selection
+                // when the embed already has its caption metadata.
+                await wait(code === 'zh-Hans' ? 0 : 300);
                 if (request !== currentRequest) return;
                 let source, chinese;
                 // A remembered ASR or translated track can have the same language as a manual one.
@@ -277,7 +302,7 @@ enum TOSCaptionScript {
                     (!active().translationLanguage && (isASR(chinese) || !isASR(active()))));
                 if (automatic || !matches(code) || (isChinese(code) && !hasHan(readLine()))) {
                     try { player()?.loadModule?.('captions'); } catch {}
-                    for (let i = 0; i < 8 && !option('tracklist')?.length; i++) {
+                    for (let i = 0; i < 8 && !trackList().length && !renderer().captionTracks?.length; i++) {
                         await wait(150);
                         if (request !== currentRequest) return;
                     }
@@ -295,33 +320,32 @@ enum TOSCaptionScript {
                             if (valid(base.languageCode)) tracks.push(base);
                         }
                     }
-                    chinese = automatic && chineseTrack([...tracks, ...raw]);
+                    const available = [...tracks, ...raw];
+                    chinese = automatic && chineseTrack(available);
                     if (chinese) code = chinese.languageCode;
-                    source = chinese || pick([...tracks, ...raw], code) ||
-                        (isChinese(code) && (tracks[0] || raw[0]));
+                    // Do not choose the same unavailable Chinese original again
+                    // when a translatable non-Chinese source is available.
+                    const alternative = retryCloud && pick(available.filter(t =>
+                        !t.translationLanguage && valid(t.languageCode) && !isChinese(t.languageCode)), code);
+                    source = chinese || alternative || pick(available, code) ||
+                        (isChinese(code) && available[0]);
                     // A gear selection may set the preference before the first cue.
                     // Never replace a working source with an unverified Chinese track.
                     if (isChinese(code) && source && source.languageCode !== code &&
                         !(matches(code) && hasHan(readLine()))) {
                         startLive(request, source);
                         report({sourceOnly: true});
-                        const vtt = await translatedText(code, request, source);
-                        if (request !== currentRequest) return;
-                        if (vtt) {
-                            report({vtt});
-                            return;
-                        }
                         if (code === 'zh-Hans' && source.isTranslatable !== false) {
-                            // Try the player's own translation after an empty timed-text
-                            // response. Only actual Chinese cues prove success.
-                            cancelLive();
-                            const result = await verifyCloud(code, request, source);
+                            const result = await verifyCloud(code, request, source, retryCloud);
                             if (!result || request !== currentRequest) return;
-                            if (!result.enabled) {
+                            if (result.enabled) {
+                                cancelLive();
+                                cancelDownload();
+                            } else if (result.cloudFailed || matches(code)) {
                                 // Late track URLs can appear only after speech resumes.
                                 // For explicit cloud mode, allow one bounded retry with
                                 // the original still visible. Never poll per sentence.
-                                const retry = !automatic && result.cloudFailed && cloudIssue !== 'limited' ? async () => {
+                                const retry = !automatic && !retryCloud && result.cloudFailed && cloudIssue !== 'limited' ? async () => {
                                     await wait(2000);
                                     if (currentRequest !== request) return;
                                     try {
@@ -334,7 +358,8 @@ enum TOSCaptionScript {
                             report(result);
                             return;
                         }
-                        report({cloudFailed: true});
+                        const vtt = await translatedText(code, request, source, retryCloud);
+                        report(vtt ? {vtt} : {cloudFailed: true});
                         return;
                     }
                     if (source && !selected()) {
@@ -366,7 +391,7 @@ enum TOSCaptionScript {
                     if (request !== currentRequest) return;
                 }
 
-                const vtt = await translatedText(code, request, source);
+                const vtt = await translatedText(code, request, source, retryCloud);
                 report(vtt ? {vtt} : {});
             }
             function playerCaptionURLs(target = '') {
@@ -435,7 +460,10 @@ enum TOSCaptionScript {
                     return null;
                 }
                 const attempted = new Set();
-                const signal = AbortSignal.timeout(8000);
+                const controller = new AbortController();
+                download = controller;
+                const signal = controller.signal;
+                AbortSignal.timeout(8000).addEventListener('abort', () => controller.abort(), {once: true});
                 for (let pass = 0; pass < 2; pass++) {
                     if (pass) await wait(750);
                     if (request !== currentRequest || signal.aborted) return null;
@@ -471,6 +499,7 @@ enum TOSCaptionScript {
                         attempted.add(url.href);
                         try {
                             const response = await fetch(url, {signal, cache: retry ? 'no-cache' : 'default'});
+                            if (signal.aborted || request !== currentRequest) return null;
                             if (response.status === 429) {
                                 noteIssue(request, 'limited');
                                 return null;
@@ -488,8 +517,8 @@ enum TOSCaptionScript {
                 }
                 return null;
             }
-            window.__smartTubeCaptions = (code, request, automatic = false) => {
-                select(code, request, automatic).catch(() => {
+            window.__smartTubeCaptions = (code, request, automatic = false, retryCloud = false) => {
+                select(code, request, automatic, retryCloud).catch(() => {
                     if (currentRequest === request) send({type: 'captionResult', request, cloudFailed: true});
                 });
             };

@@ -74,6 +74,8 @@ final class TOSPlayerViewModel: NSObject {
     var duration: Double = 0
     var isReady: Bool = false
     #if os(iOS)
+    // The iframe reports ready when it finds a video element, even at HAVE_NOTHING.
+    var hasVideoFrame = false
     let captionSession = EmbedCaptionSession()
     let keyboardBridge: PlayerKeyboardBridge
     let gestures = VideoGestureState(isShort: false)
@@ -232,7 +234,7 @@ final class TOSPlayerViewModel: NSObject {
     /// thumbnail screenshot, which was the previous turn's failure mode.
     var hasReceivedTimeAdvanced = false
     /// Prevents loadEmbed from firing in instances SwiftUI creates-then-discards during init.
-    private var hasStartedLoading = false
+    @ObservationIgnored private var hasStartedLoading = false
     @ObservationIgnored private var startTask: Task<Void, Never>?
     @ObservationIgnored private(set) var isRetired = false
     var isMuted = true
@@ -417,33 +419,22 @@ final class TOSPlayerViewModel: NSObject {
             tosLog.notice("[nav] embed requested sign-in (\(url.host ?? "?", privacy: .public)) — falling back")
             self.playerError = .signInRequired
         }
+        #if os(iOS)
+        navDel.onLoadFailure = { [weak self] in
+            guard let self, !self.isRetired, self.playerError != .signInRequired else { return }
+            self.hasVideoFrame = false
+            self.playerError = .webViewLoadFailed
+        }
+        #endif
         self.webView.navigationDelegate = navDel
         // #158: without a UI delegate, links the embed opens in a new window (its bot-check
         // "Sign in" button) were dropped silently.
         self.webView.uiDelegate = navDel
         self.navigationDelegate = navDel
-
-        // loadEmbed is NOT called here — SwiftUI calls View.init() many times during
-        // layout (creating and discarding State(initialValue:) values). Only the instance
-        // that actually appears calls startIfNeeded() from onAppear.
     }
 
-    /// Called from TOSPlayerView.onAppear and TOSPlayerStateStore.play().
-    /// No-op — the actual load happens from YouTubeWebPlayerView's
-    /// window-ready callback via startIfNeededWhenWindowReady. Kept as a
-    /// public method for the existing call sites; the hasStartedLoading
-    /// guard is no longer needed here because the window callback's
-    /// session-owned startup task is the single, idempotent trigger
-    /// for the load.
-    func startIfNeeded() {
-        // Intentionally empty — see startIfNeededWhenWindowReady().
-    }
-
-    /// Called by YouTubeWebPlayerView (TOSPlayerView.swift) once the
-    /// WKWebView is added to a visible (key) window. This is when
-    /// the cover-present animation has completed and the IFrame can
-    /// safely run its player-config check. Safe to call multiple times —
-    /// loads only once.
+    /// The iOS host waits for window attachment before starting the load.
+    /// Moving between full screen and the mini-player keeps the same session.
     func startIfNeededWhenWindowReady() {
         tosLog.notice("[vm] startIfNeededWhenWindowReady called, hasStartedLoading=\(self.hasStartedLoading)")
         guard !isRetired, !hasStartedLoading else { return }
@@ -721,7 +712,7 @@ final class TOSPlayerViewModel: NSObject {
             tosLog.error("[audioSession] setCategory/setActive failed: \(error.localizedDescription, privacy: .public)")
         }
         #endif
-        // Cookie sync happens in startIfNeeded() (the await syncYouTubeCookies
+        // Cookie sync happens in the startup task (the await syncYouTubeCookies
         // runs BEFORE this method is called). We cannot redo it here without
         // a second loadEmbed awaiting on something already awaited upstream —
         // and the WKWebsiteDataStore cookie set is overwrite-by-name+domain+path,
@@ -812,6 +803,9 @@ final class TOSPlayerViewModel: NSObject {
                 if (_cb) _cb.postMessage('{"type":"ping"}');
             } catch(e) {}
 
+            // Only the player iframe owns playback. A video in a nested frame
+            // must not supply the ready signal or replace the visible frame.
+            if (location.origin !== 'https://www.youtube.com' || !location.pathname.startsWith('/embed/')) return;
             var _prevState = -2;
             var _autoUnmuted = false;
             var _pausedCandidate = false;
@@ -829,6 +823,31 @@ final class TOSPlayerViewModel: NSObject {
             var _pausedByApp = false;
             var _mutedByUser = false;
             var _started = false;
+            var _observedVideo = null;
+            var _presentedFrame = false;
+            var _frameConfirmed = false;
+            function hasVideoFrame(video) {
+                if (_observedVideo === video && _frameConfirmed) return true;
+                if (_observedVideo !== video) {
+                    _frameConfirmed = false;
+                    _observedVideo = video;
+                    _presentedFrame = false;
+                    if (typeof video.requestVideoFrameCallback === 'function') {
+                        video.requestVideoFrameCallback(function() {
+                            if (_observedVideo === video) _presentedFrame = true;
+                        });
+                    }
+                }
+                if (document.hidden || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return false;
+                // A paused video may already have displayed its only frame before
+                // the first poll. Older engines also lack the compositor callback.
+                if (!_presentedFrame && !video.paused && typeof video.requestVideoFrameCallback === 'function') return false;
+                var box = video.getBoundingClientRect();
+                var style = getComputedStyle(video);
+                _frameConfirmed = box.width > 0 && box.height > 0 &&
+                    style.visibility !== 'hidden' && style.display !== 'none' && style.opacity !== '0';
+                return _frameConfirmed;
+            }
             window.__smartTubeSetPaused = function(paused) {
                 _pausedByApp = paused;
                 var v = document.querySelector('video');
@@ -1028,7 +1047,8 @@ final class TOSPlayerViewModel: NSObject {
                     postMsg({type: 'pollUnmuted', t: t, retriesLeft: _bgRemutePollRetries, muted: video.muted});
                 }
 
-                postMsg({type: 'tick', t: t, state: s, duration: video.duration || 0, muted: video.muted});
+                postMsg({type: 'tick', t: t, state: s, duration: video.duration || 0, muted: video.muted,
+                         hasVideoFrame: hasVideoFrame(video)});
 
                 if (s !== _prevState) {
                     _prevState = s;
@@ -1071,6 +1091,19 @@ private final class TOSNavigationDelegate: NSObject, WKNavigationDelegate, WKUID
 
     /// Called when the embed tries to open a Google / YouTube sign-in page (#158).
     var onSignInRequested: (@MainActor (URL) -> Void)?
+
+    var onLoadFailure: (@MainActor () -> Void)?
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        tosLog.error("[nav] player web content process terminated")
+        MainActor.assumeIsolated { onLoadFailure?() }
+    }
+
+    private func reportLoadFailure(_ error: Error) {
+        let error = error as NSError
+        guard !(error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled) else { return }
+        MainActor.assumeIsolated { onLoadFailure?() }
+    }
 
     private func routeSignIn(_ url: URL) -> Bool {
         guard TOSPlayerViewModel.isSignInURL(url) else { return false }
@@ -1130,10 +1163,12 @@ private final class TOSNavigationDelegate: NSObject, WKNavigationDelegate, WKUID
         withError error: Error
     ) {
         tosLog.error("[nav] provisional navigation failed: \(error)")
+        reportLoadFailure(error)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         tosLog.error("[nav] navigation failed: \(error)")
+        reportLoadFailure(error)
     }
 }
 

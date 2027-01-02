@@ -51,6 +51,24 @@ final class EmbedCaptionSession {
     }
 
     var cloudIssue: CloudIssue?
+    private(set) var retriedCloud = false
+
+    /// Repeat manual cloud selection once, keeping the automatic preference and
+    /// source line. A new request ID invalidates replies from the failed track.
+    func beginAutomaticCloudRetry() -> Bool {
+        guard automatic, !retriedCloud, cloudIssue != .limited,
+            translationState == .loading || translationState == .live,
+            translatedCaptions.captionCues.isEmpty
+        else { return false }
+        retriedCloud = true
+        translationRequest += 1
+        translationCode = "zh-Hans"
+        translationState = .loading
+        cloudFailed = false
+        cloudIssue = nil
+        return true
+    }
+
     // Only a completed cloud failure may trigger an automatic fallback. An
     // interim source cue, a silent gap or an in-flight request is not a failure.
     var cloudFailed = false
@@ -189,6 +207,7 @@ final class EmbedCaptionSession {
         translationState = .off
         translationCode = ""
         choice = .off
+        retriedCloud = false
         cloudFailed = false
         cloudIssue = nil
     }
@@ -208,14 +227,22 @@ extension EmbedCaptionPlayer {
         guard code.isEmpty || Self.validLanguage(code) else { return }
         let selection: EmbedCaptionSession.Choice = automatic ? .automatic : .language(code)
         captionSession.choose(code.isEmpty ? .off : selection)
+        requestTranslation(code)
+    }
+
+    private func requestTranslation(_ code: String) {
         let request = captionSession.translationRequest
+        let retry = captionSession.retriedCloud
+        let preferOriginal = captionSession.automatic && !retry
         if embedFrameInfo != nil {
-            eval("selectTranslation", "window.__smartTubeCaptions?.('\(code)', \(request), \(automatic));")
+            eval(
+                "selectTranslation",
+                "window.__smartTubeCaptions?.('\(code)', \(request), \(preferOriginal), \(retry));")
         }
         guard !code.isEmpty else { return }
-        // Chinese track discovery (1.5s), timed text (8s) and player verification
-        // (up to 18s, including the concurrent retry) must finish before this watchdog.
-        let timeout: Duration = code == "zh-Hans" ? .seconds(32) : .seconds(16)
+        // Timed text now runs during player verification (up to 18s). Leave room
+        // for track discovery and WebKit timer delays if the bridge stops responding.
+        let timeout: Duration = code == "zh-Hans" ? .seconds(24) : .seconds(16)
         captionSession.translationTask = Task { [weak self] in
             if self?.embedFrameInfo != nil {
                 try? await Task.sleep(for: timeout)
@@ -307,18 +334,32 @@ extension EmbedCaptionPlayer {
                 if vtt != nil, let code = json["code"] as? String, Self.validLanguage(code) {
                     captionSession.translationCode = code
                 }
-                loadTranslationFallback(vtt: vtt)
+                loadTranslationFallback(vtt: vtt, cloudFailed: json["cloudFailed"] as? Bool == true)
             }
         default:
             break
         }
     }
 
-    private func loadTranslationFallback(vtt: String?) {
+    private func retryAutomaticCloud() -> Bool {
+        guard embedFrameInfo != nil, captionSession.beginAutomaticCloudRetry() else { return false }
+        requestTranslation(captionSession.translationCode)
+        return true
+    }
+
+    private func loadTranslationFallback(vtt: String?, cloudFailed: Bool = false) {
         let request = captionSession.translationRequest
         let automatic = captionSession.automatic
         let code = captionSession.translationCode
         captionSession.translationTask = Task { [weak self, api, videoId] in
+            guard !Task.isCancelled, self?.captionSession.translationRequest == request else { return }
+            // A live source means the embed already checked for Chinese tracks.
+            // Retry in that session before starting another player-info request.
+            if cloudFailed, vtt == nil, self?.captionSession.translationState == .live,
+                self?.retryAutomaticCloud() == true
+            {
+                return
+            }
             let parser = WebVTTParser()
             var cues = vtt.map { parser.parseVTT($0) } ?? []
             var applied = code
@@ -346,6 +387,7 @@ extension EmbedCaptionPlayer {
                     cue.text.unicodeScalars.contains { (0x3400...0x9fff).contains($0.value) }
                 }
             guard !cues.isEmpty, hasChinese else {
+                if self.retryAutomaticCloud() { return }
                 self.captionSession.cloudFailed = true
                 guard wantsChinese && self.embedFrameInfo != nil else {
                     self.captionSession.translationState = .unavailable
@@ -387,7 +429,7 @@ struct TOSCaptionMenu<Player: EmbedCaptionPlayer>: View {
             if !vm.captionSession.cloudFailed { return "云端翻译中…" }
             return vm.captionSession.liveText.isEmpty ? "等待原文…" : "字幕 · 暂显原文"
         case .off: return "字幕 · 关"
-        case .loading: return "加载字幕…"
+        case .loading: return vm.captionSession.retriedCloud ? "重试云端翻译…" : "加载字幕…"
         case .unavailable: return vm.captionSession.automatic ? "无中文字幕" : "翻译失败"
         case .embedded, .overlay:
             if vm.captionSession.cloudChinese { return "字幕 · 云端" }
