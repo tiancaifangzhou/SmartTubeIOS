@@ -27,7 +27,8 @@ final class VideoGestureSettings {
     }
 
     private init() {
-        options = UserDefaults.standard.data(forKey: Self.key)
+        options =
+            UserDefaults.standard.data(forKey: Self.key)
             .flatMap { try? JSONDecoder().decode(VideoGestureOptions.self, from: $0) } ?? VideoGestureOptions()
     }
 }
@@ -62,8 +63,9 @@ final class VideoGestureState {
 
     static func install(in controller: WKUserContentController) {
         guard let script else { return }
-        controller.addUserScript(WKUserScript(
-            source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
+        controller.addUserScript(
+            WKUserScript(
+                source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
     }
 
     let isShort: Bool
@@ -153,7 +155,8 @@ final class VideoVolumePan: NSObject, UIGestureRecognizerDelegate {
 
     private func update(_ pan: UIPanGestureRecognizer) {
         guard fallback, let start, let view = pan.view, view.bounds.height > 0,
-            pan.state == .began || pan.state == .changed else { return }
+            pan.state == .began || pan.state == .changed
+        else { return }
         let delta = pan.translation(in: view)
         guard abs(delta.y) > abs(delta.x) else { return }
         let value = min(1, max(0, start - Float(delta.y / view.bounds.height) * 1.25))

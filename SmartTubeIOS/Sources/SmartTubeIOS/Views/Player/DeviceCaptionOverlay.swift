@@ -15,8 +15,9 @@ struct DeviceCaptionOverlay: View {
             if #available(iOS 18, *) {
                 let source = session.liveSource
                 if !source.hasPrefix("zh") && !source.hasPrefix("yue") && !source.hasPrefix("cmn") {
-                    LiveTranslator(session: session, source: source)
+                    LiveTranslator(session: session, source: source, request: session.translationRequest)
                         .id(source)
+                        .id(session.translationRequest)
                 }
             } else {
                 Color.clear.onAppear { session.liveStatus = "本机翻译需 iPadOS 18" }
@@ -29,6 +30,7 @@ struct DeviceCaptionOverlay: View {
 private struct LiveTranslator: View {
     let session: EmbedCaptionSession
     let source: String
+    let request: Int
     @State private var input: AsyncStream<String>.Continuation?
 
     var body: some View {
@@ -38,35 +40,54 @@ private struct LiveTranslator: View {
             .onDisappear { input?.finish() }
             .translationTask(
                 source: source.isEmpty ? nil : Locale.Language(identifier: source),
-                target: Locale.Language(identifier: "zh-Hans")
-            ) { translator in
-                let request = session.translationRequest
-                // Rolling ASR captions can update several times per second. Keep only
-                // the newest pending line while the previous translation is in flight.
-                let (lines, continuation) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
-                input = continuation
-                continuation.yield(session.liveText)
-                for await line in lines {
-                    guard !Task.isCancelled, request == session.translationRequest else { break }
-                    guard !line.isEmpty else { continue }
-                    do {
-                        session.liveStatus = "本机翻译中"
-                        let response = try await translator.translate(line)
-                        guard !Task.isCancelled, request == session.translationRequest,
-                            session.liveSource == source, session.translationState == .live
-                        else { break }
-                        if session.liveText == line || session.liveText.hasPrefix(line) {
-                            session.liveOutput = response.targetText
-                            session.liveStatus = "本机翻译 · 简体中文"
-                        }
-                    } catch {
-                        guard !Task.isCancelled, request == session.translationRequest else { break }
-                        session.liveOutput = ""
-                        session.liveStatus = "请检查翻译语言包"
-                        break
-                    }
-                }
+                target: Locale.Language(identifier: "zh-Hans"),
+                action: translate
+            )
+    }
+
+    private func startLines() -> AsyncStream<String>? {
+        guard isCurrent else { return nil }
+        // Rolling ASR can update several times while a translation is in flight.
+        let (lines, continuation) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        input?.finish()
+        input = continuation
+        continuation.yield(session.liveText)
+        return lines
+    }
+
+    private var isCurrent: Bool {
+        !Task.isCancelled && session.translationRequest == request
+            && session.liveSource == source && session.translationState == .live
+    }
+
+    // Keep the non-Sendable TranslationSession in this single async operation.
+    // Only subtitle text crosses back to the UI.
+    nonisolated private func translate(_ translator: TranslationSession) async {
+        guard let lines = await startLines() else { return }
+        for await line in lines {
+            guard !line.isEmpty else { continue }
+            let active = await MainActor.run {
+                guard isCurrent else { return false }
+                session.liveStatus = "本机翻译中"
+                return true
             }
+            guard active else { break }
+            do {
+                let text = try await translator.translate(line).targetText
+                await MainActor.run {
+                    guard isCurrent, session.liveText.hasPrefix(line) else { return }
+                    session.liveOutput = text
+                    session.liveStatus = "本机翻译 · 简体中文"
+                }
+            } catch {
+                await MainActor.run {
+                    guard isCurrent else { return }
+                    session.liveOutput = ""
+                    session.liveStatus = "请检查翻译语言包"
+                }
+                break
+            }
+        }
     }
 }
 #endif

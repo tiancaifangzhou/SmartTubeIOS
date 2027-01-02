@@ -436,7 +436,8 @@ public struct TOSPlayerView: View {
             }
             .onChange(of: vm.gestures.wide) { _, wide in
                 OrientationManager.shared.playerIsActive =
-                    wide || isLandscapeLocked || store.settings.landscapeAlwaysPlay || UIDevice.current.orientation.isLandscape
+                    wide || isLandscapeLocked || store.settings.landscapeAlwaysPlay
+                    || UIDevice.current.orientation.isLandscape
             }
             .onChange(of: showPlaybackSettings) { _, _ in
                 showControls()
@@ -464,13 +465,15 @@ public struct TOSPlayerView: View {
                 let orientation = UIDevice.current.orientation
                 guard orientation.isValidInterfaceOrientation else { return }
                 OrientationManager.shared.playerIsActive =
-                    isLandscapeLocked || vm.gestures.wide || store.settings.landscapeAlwaysPlay || orientation.isLandscape
+                    isLandscapeLocked || vm.gestures.wide || store.settings.landscapeAlwaysPlay
+                    || orientation.isLandscape
             }
             .onChange(of: store.settings.landscapeAlwaysPlay) { _, alwaysLandscape in
                 OrientationManager.shared.playerIsActive = isLandscapeLocked || vm.gestures.wide || alwaysLandscape
             }
             .onChange(of: isLandscapeLocked) { _, isLocked in
-                OrientationManager.shared.playerIsActive = isLocked || vm.gestures.wide || store.settings.landscapeAlwaysPlay
+                OrientationManager.shared.playerIsActive =
+                    isLocked || vm.gestures.wide || store.settings.landscapeAlwaysPlay
             }
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active else {
