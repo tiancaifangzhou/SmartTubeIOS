@@ -1,0 +1,34 @@
+name: Upload verified iOS builds to the b12 draft
+on:
+  push:
+    branches: [publish/b12-ipa]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      COMMIT: 787303ee74a874fbf38c80c5a9e2ac63e7484fdc
+      RUN_ID: "53259331742"
+    steps:
+      - name: Confirm successful source run and existing draft
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/runs/$RUN_ID" | jq -e --arg sha "$COMMIT" '.head_sha == $sha and .conclusion == "success"'
+          gh api "repos/$GH_REPO/releases/507319906" | jq -e --arg sha "$COMMIT" '.draft and .tag_name == "v5.9-b12" and .target_commitish == $sha and (.assets|length) == 0'
+      - name: Verify both IPA files before attaching
+        run: |
+          set -euo pipefail
+          for device in iPhone iPad; do
+            gh run download "$RUN_ID" --name "SmartTube-$device-unsigned" --dir "$device"
+            mv "$device/SmartTube-$device-unsigned.ipa" "SmartTube-$device-5.9-b12.ipa"
+          done
+          sha256sum -c - <<'SUMS'
+          979a0dff3c53f1c5f222ecf10d040cbfe72ea37ba73c4a9bc9acdc2cff837bf4  SmartTube-iPhone-5.9-b12.ipa
+          1ae28a8bada353e30679ff19f6461a7108671c4a42d97b81725bba1634be6f2f  SmartTube-iPad-5.9-b12.ipa
+          SUMS
+          gh release upload v5.9-b12 'SmartTube-iPhone-5.9-b12.ipa#SmartTube iPhone 5.9(b12) · 未签名.ipa' 'SmartTube-iPad-5.9-b12.ipa#SmartTube iPad 5.9(b12) · 未签名.ipa'
