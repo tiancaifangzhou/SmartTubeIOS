@@ -38,6 +38,9 @@ extension ShortsPlayerView {
                         .clipShape(Circle())
                 }
                 .accessibilityIdentifier("shorts.backButton")
+                #if os(iOS)
+                TOSCaptionMenu(vm: vm)
+                #endif
                 Spacer()
             }
             .padding(.horizontal, 20)

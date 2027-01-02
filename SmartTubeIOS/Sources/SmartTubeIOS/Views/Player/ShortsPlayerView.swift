@@ -108,7 +108,15 @@ public struct ShortsPlayerView: View {
                 }
                 .ignoresSafeArea()
                 VideoVolumeOverlay(volume: vm.gestures.volume)
-                if vm.captionSession.translationState == .live {
+                if !isTransitioning {
+                    PlayerKeyboardControls(
+                        volume: vm.gestures.volume, surfaceTapRevision: vm.surfaceTapRevision, back: { dismiss() }
+                    ) { action in
+                        action.sendToEmbed(vm.eval)
+                    }
+                    .id(vm.videoId)
+                }
+                if vm.captionSession.usesDeviceTranslation {
                     DeviceCaptionOverlay(session: vm.captionSession)
                         .id(vm.captionSession.translationRequest)
                         .id(ObjectIdentifier(vm.captionSession))

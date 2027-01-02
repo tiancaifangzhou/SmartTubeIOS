@@ -43,6 +43,7 @@ extension ShortsEmbedPlayerViewModel {
                 frameInfo.securityOrigin.host == "www.youtube.com",
                 frameInfo.request.url.flatMap(ShortsEmbedURL.videoId(fromEmbedURL:)) == videoId
             else { return }
+            surfaceTapRevision += 1
             showControls()
             if playerState == .paused { cancelControlsHide() }
         case "captionLanguages", "captionChoice", "captionResult", "captionLine":

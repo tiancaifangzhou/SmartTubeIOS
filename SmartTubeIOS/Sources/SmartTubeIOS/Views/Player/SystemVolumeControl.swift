@@ -38,7 +38,10 @@ struct SystemVolumeControl: UIViewRepresentable {
         }
         guard let pendingVolume, let slider = context.coordinator.slider else { return }
         slider.setValue(pendingVolume, animated: false)
-        DispatchQueue.main.async { self.pendingVolume = nil }
+        slider.sendActions(for: .valueChanged)
+        Task { @MainActor in
+            if self.pendingVolume == pendingVolume { self.pendingVolume = nil }
+        }
     }
 }
 #endif

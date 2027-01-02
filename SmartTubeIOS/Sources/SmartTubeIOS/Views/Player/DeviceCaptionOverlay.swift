@@ -57,7 +57,7 @@ private struct LiveTranslator: View {
 
     private var isCurrent: Bool {
         !Task.isCancelled && session.translationRequest == request
-            && session.liveSource == source && session.translationState == .live
+            && session.liveSource == source && session.usesDeviceTranslation
     }
 
     // Keep the non-Sendable TranslationSession in this single async operation.

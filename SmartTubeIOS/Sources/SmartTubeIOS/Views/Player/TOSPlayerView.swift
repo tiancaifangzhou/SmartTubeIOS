@@ -237,8 +237,17 @@ public struct TOSPlayerView: View {
                     // The video frame owns all touch gestures. Keep the native
                     // volume fallback and the app's own controls above it.
                     VideoVolumeOverlay(volume: vm.gestures.volume)
+                    if !showPlaybackSettings && !showChaptersSheet && !showCommentsSheet && reportSegmentAlert == nil {
+                        PlayerKeyboardControls(
+                            volume: vm.gestures.volume, surfaceTapRevision: vm.surfaceTapRevision,
+                            back: { tosState.minimize() }
+                        ) { action in
+                            action.sendToEmbed(vm.eval)
+                        }
+                        .id(ObjectIdentifier(vm))
+                    }
 
-                    if vm.captionSession.translationState == .live {
+                    if vm.captionSession.usesDeviceTranslation {
                         DeviceCaptionOverlay(session: vm.captionSession)
                             .id(vm.captionSession.translationRequest)
                             .id(ObjectIdentifier(vm.captionSession))

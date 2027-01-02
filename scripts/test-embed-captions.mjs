@@ -38,6 +38,7 @@ function embed({ reject = false, empty = false, disabled = false, extra = [], re
             return {ok: true, text: async () => empty ? '' : 'WEBVTT\n\n00:00.000 --> 00:02.000\n你好'};
         }});
     return {messages, requests, changes, select: window.__smartTubeCaptions,
+        device: window.__smartTubeLive, original: window.__smartTubeOriginal,
         show: text => { rendered = text; tick?.(); }, tap: textContent => click({target: {textContent}})};
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -120,6 +121,29 @@ test('auto picks an existing Chinese source before requesting simplified transla
 });
 
 
+test('automatic Chinese prefers manual tracks across scripts and replaces active ASR of the same language', async () => {
+    const simplified = {languageCode: 'zh-Hans', vssId: '.zh-Hans'};
+    const traditional = {languageCode: 'zh-Hant', vssId: '.zh-Hant'};
+    const generatedTraditional = {languageCode: 'zh-Hant', kind: 'asr'};
+    for (const marker of [{kind: 'asr'}, {vssId: 'a.zh-Hans'}]) {
+        const generated = {languageCode: 'zh-Hans', ...marker};
+        for (const [extra, expected] of [
+            [[generated, traditional], traditional],
+            [[traditional, generated], traditional],
+            [[generated, traditional, simplified], simplified],
+            [[generatedTraditional, generated], generated],
+            [[generatedTraditional], generatedTraditional]
+        ]) {
+            const e = embed({extra, initial: expected === simplified ? generated : {}});
+            e.select('zh-Hans', 46, true);
+            await settle();
+            assert.deepEqual({...e.changes.at(-1)}, expected);
+            assert.equal(e.messages.at(-1).enabled, true);
+            assert.equal(e.requests.length, 0);
+        }
+    }
+});
+
 test('a selected Chinese preference without actual Chinese text still triggers caption retrieval', async () => {
     for (const rendered of ['', 'Only the source is showing']) {
         const e = embed({rendered});
@@ -136,17 +160,20 @@ test('automatic translation retains original and streams changes even when YouTu
     e.select('zh-Hans', 12, true);
     await settle();
     assert.equal(e.messages[0].sourceOnly, true);
-    assert.ok(e.changes.every(t => !t.translationLanguage));
+    assert.ok(e.changes.some(t => t.translationLanguage?.languageCode === 'zh-Hans'));
+    assert.equal(e.changes.at(-1).languageCode, 'en');
+    assert.equal(e.changes.at(-1).translationLanguage, undefined);
+    assert.equal(e.messages[1].cloudFailed, true);
     assert.equal(e.requests.length, 1);
     e.show('first line');
     e.show('first line');
     e.show('second line');
     e.show('');
-    assert.deepEqual(e.messages.slice(1).map(m => m.line), ['first line','second line','']);
-    assert.equal(e.messages[1].source, 'en');
+    assert.deepEqual(e.messages.slice(2).map(m => m.line), ['first line','second line','']);
+    assert.equal(e.messages[2].source, 'en');
     e.select('', 13);
     e.show('after off');
-    assert.equal(e.messages.length, 4);
+    assert.equal(e.messages.length, 5);
 });
 
 test('separately downloaded Chinese text can supersede the live source', async () => {
@@ -157,11 +184,14 @@ test('separately downloaded Chinese text can supersede the live source', async (
     assert.match(e.messages.at(-1).vtt, /你好/);
 });
 
-test('manual simplified Chinese never replaces the only working source with an empty translation', async () => {
+test('manual cloud selection restores the original when both translation methods return no Chinese', async () => {
     const e = embed({empty: true, rendered: 'source', initial: {languageCode:'en'}});
     e.select('zh-Hans', 20);
     await settle();
-    assert.deepEqual(e.changes, []);
+    assert.equal(e.changes[0].translationLanguage.languageCode, 'zh-Hans');
+    assert.equal(e.changes.at(-1).languageCode, 'en');
+    assert.equal(e.changes.at(-1).translationLanguage, undefined);
+    assert.ok(e.messages.every(m => !m.enabled));
     assert.ok(e.messages.some(m => m.sourceOnly));
     e.show('still here');
     assert.equal(e.messages.at(-1).line, 'still here');
@@ -282,4 +312,81 @@ test('original Chinese from the current video is loaded directly without transla
     assert.deepEqual(e.requests, ['https://www.youtube.com/api/timedtext?v=abc&lang=zh-Hant&fmt=vtt']);
     assert.equal(e.messages.at(-1).code, 'zh-Hant');
     assert.match(e.messages.at(-1).vtt, /你好/);
+});
+
+test('original mode exits live translation and strips the translated track', async () => {
+    const e = embed({initial: {languageCode:'en', translationLanguage:{languageCode:'zh-Hans'}}});
+    e.original(33);
+    assert.equal(e.changes.at(-1).languageCode, 'en');
+    assert.equal(e.changes.at(-1).translationLanguage, undefined);
+    e.device(34);
+    e.show('hello');
+    e.original(35);
+    e.show('next');
+    await settle();
+    assert.deepEqual(e.messages.map(m => m.request), [34]);
+    assert.equal(e.requests.length, 0);
+});
+
+test('device to automatic to off invalidates both timers and pending Chinese text', async () => {
+    let finish;
+    const e = embed({respond: () => new Promise(resolve => { finish = resolve; })});
+    e.device(36);
+    e.show('device');
+    e.select('zh-Hans', 37, true);
+    await settle();
+    e.show('waiting for Chinese');
+    e.select('', 38);
+    e.show('after off');
+    finish({ok: true, text: async () => 'WEBVTT\n\n00:43:08.000 --> 00:43:10.000\n迟到的译文'});
+    await settle();
+    assert.deepEqual(e.messages.map(m => m.request), [36,37,37]);
+    assert.ok(e.messages[1].sourceOnly);
+    assert.equal(e.changes.at(-1).languageCode, undefined);
+});
+
+test('device to another language stops sending the original stream', async () => {
+    const e = embed();
+    e.device(39);
+    e.show('device');
+    e.select('ja', 40);
+    await settle();
+    e.show('日本語');
+    assert.deepEqual(e.messages.map(m => m.request), [39,40]);
+    assert.equal(e.messages.at(-1).enabled, true);
+    assert.equal(e.messages.at(-1).code, 'ja');
+});
+
+test('explicit cloud selection can use the YouTube translator after device mode, and switch back', async () => {
+    const e = embed({empty:true,rendered:'English'});
+    e.device(41);
+    e.show('English');
+    e.select('zh-Hans', 42);
+    await Promise.resolve();
+    e.show('云端译文');
+    await settle();
+    assert.equal(e.changes.at(-1).translationLanguage.languageCode, 'zh-Hans');
+    assert.equal(e.messages.at(-1).request, 42);
+    assert.equal(e.messages.at(-1).enabled, true);
+    e.device(43);
+    e.show('next line');
+    assert.equal(e.changes.at(-1).translationLanguage, undefined);
+    assert.equal(e.messages.at(-1).request, 43);
+    assert.equal(e.messages.at(-1).source, 'en');
+});
+
+test('late cloud result cannot override device selection or a native overlay', async () => {
+    for (const device of [true, false]) {
+        let finish;
+        const e = embed({respond: () => new Promise(resolve => { finish = resolve; })});
+        e.select('zh-Hans', 44);
+        await settle();
+        if (device) e.device(45);
+        else e.select('', 44);
+        finish({ok: true, text: async () => 'WEBVTT\n\n00:43:08.000 --> 00:43:10.000\n旧字幕'});
+        await settle();
+        assert.deepEqual(e.messages.map(m => m.sourceOnly), [true]);
+        e.show('new source');
+        assert.equal(e.messages.at(-1).request, device ? 45 : 44);
+    }
 });

@@ -51,6 +51,7 @@ public struct PlayerView: View {
     @State var pipController: AVPictureInPictureController?
     @State var pipDelegate: PiPDelegate?
     @State var isPiPActive: Bool = false
+    @State private var keyboardVolume = VideoVolumePan()
     @State var isLandscapeLocked = false
     var playerLayer: AVPlayerLayer { playerState.playerHostView.playerLayer }
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
@@ -125,8 +126,43 @@ public struct PlayerView: View {
     }
 
     public var body: some View {
+        #if os(iOS)
+        bodyWithLifecycleModifiers.overlay {
+            VideoVolumeOverlay(volume: keyboardVolume)
+            if keyboardEnabled {
+                PlayerKeyboardControls(
+                    volume: keyboardVolume,
+                    back: {
+                        if store.settings.miniPlayerEnabled { playerState.minimize() } else { playerState.stop() }
+                    }
+                ) { [vm] action in
+                    switch action {
+                    case .toggle: vm.togglePlayPause()
+                    case .seek(let seconds):
+                        guard vm.duration.isFinite, vm.duration > 0, vm.currentVideo?.isLive != true else { return }
+                        vm.seek(to: min(vm.duration, max(0, vm.currentTime + Double(seconds))))
+                        vm.showControls()
+                    case .beginBoost:
+                        if vm.player.rate < 2 { vm.beginHoldSpeed() }
+                    case .endBoost: vm.endHoldSpeed()
+                    case .back, .volume: break
+                    }
+                }
+                .id(vm.currentVideoId)
+            }
+        }
+        #else
         bodyWithLifecycleModifiers
+        #endif
     }
+
+    #if os(iOS)
+    private var keyboardEnabled: Bool {
+        !isPiPActive && !isTransitioning && !showSpeedPicker && !showQualityPicker && !showCaptionPicker
+            && !showAudioTrackPicker && !showSleepTimerPicker && !showMoreMenu && !showDescriptionSheet
+            && !showCommentsSheet && channelDestination == nil && downloadAlertItem == nil
+    }
+    #endif
 
     // MARK: - Lifecycle + full player body
     // bodyWithLifecycleModifiers, makeControlsOverlay

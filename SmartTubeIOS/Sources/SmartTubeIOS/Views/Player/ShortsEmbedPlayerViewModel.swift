@@ -157,6 +157,7 @@ final class ShortsEmbedPlayerViewModel: NSObject {
     /// re-captured from the next "ready" message
     /// (ShortsEmbedPlayerViewModel+WebBridge.swift, Task 5).
     #if os(iOS)
+    var surfaceTapRevision = 0
     let captionSession = EmbedCaptionSession()
     let gestures = VideoGestureState(isShort: true)
     #endif

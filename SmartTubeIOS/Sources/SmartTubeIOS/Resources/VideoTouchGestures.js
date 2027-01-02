@@ -265,7 +265,7 @@
 
   function setVolume(video, vol) {
     // Some iPadOS versions expose read-only HTMLMediaElement.volume.
-    // Only the native pan recognizer can drive the system volume slider.
+    // Native pans and hardware keys control the system volume slider.
     if (!G.nativeVolume) {
       try {
         // An upward drag may start at HTML's hard-coded maximum of 1.
@@ -463,6 +463,50 @@
     }
   }
 
+  function togglePlayback(video) {
+    if (video.paused || video.ended) {
+      try {
+        const p = video.play();
+        if (p && typeof p.catch === 'function') p.catch(() => showToast('▶', '播放失败，请点击播放器播放按钮'));
+      } catch (err) { showToast('▶', '播放失败，请点击播放器播放按钮'); }
+    } else {
+      try { video.pause(); } catch (err) {}
+    }
+  }
+
+  // iPad hardware keys arrive from the focused native player. Store the actual
+  // rate on the specific video, so a release never changes a different clip.
+  let keyboardBoost;
+  function endKeyboardBoost() {
+    if (!keyboardBoost) return;
+    const {video, rate} = keyboardBoost;
+    keyboardBoost = null;
+    if (video.playbackRate === 2) {
+      try { video.playbackRate = rate; } catch {}
+    }
+  }
+  window.__smartTubeKeyboard = (command, seconds) => {
+    if (command === 'restore') { endKeyboardBoost(); return; }
+    const video = currentVideo?.isConnected ? currentVideo : findVideo();
+    if (!video || document.hidden) return;
+    currentVideo = video;
+    if (command === 'toggle') {
+      cancelGesture();
+      wakeControls(video);
+      togglePlayback(video);
+    } else if (command === 'seek' && Number.isFinite(seconds) && canSeek(video)) {
+      const target = clamp(video.currentTime + seconds, 0, Math.max(0, video.duration - 0.05));
+      seekTo(video, target);
+      wakeControls(video);
+      showToast('⏱', fmt(target) + ' / ' + fmt(video.duration), target / video.duration);
+    } else if (command === 'boost' && !keyboardBoost && G.mode === 'idle' &&
+               !video.paused && !video.ended && !adShowing(video) && video.playbackRate < 2) {
+      keyboardBoost = {video, rate: video.playbackRate};
+      try { video.playbackRate = 2; } catch { keyboardBoost = null; return; }
+      showToast('⏩', '2× 临时加速', null, true);
+    }
+  };
+
   function restoreHoldSpeed() {
     if (!G.holdBoosted) return;
     if (G.video) {
@@ -485,6 +529,7 @@
 
   // window 捕获阶段的 touchstart：先做命中测试，通过后才启动手势状态机
   function onTouchStart(e) {
+    endKeyboardBoost();
     if (e.touches.length > 1) {
       // 多指触摸不执行手势；取消已开始的单指操作并恢复倍速。
       cancelGesture();
@@ -677,14 +722,7 @@
         const near = lastTap && Math.hypot(G.x0 - lastTap.x, G.y0 - lastTap.y) <= 40;
         if (lastTap && lastTap.video === video && now - lastTap.time <= DOUBLE_TAP_MS && near) {
           lastTap = null;
-          if (video.paused || video.ended) {
-            try {
-              const p = video.play();
-              if (p && typeof p.catch === 'function') p.catch(() => showToast('▶', '播放失败，请点击播放器播放按钮'));
-            } catch (err) { showToast('▶', '播放失败，请点击播放器播放按钮'); }
-          } else {
-            try { video.pause(); } catch (err) {}
-          }
+          togglePlayback(video);
         } else {
           lastTap = { video, time: now, x: G.x0, y: G.y0 };
         }
@@ -701,6 +739,7 @@
   }
 
   function cancelGesture() {
+    endKeyboardBoost();
     lastTap = null;
     clearState();
   }
@@ -798,7 +837,12 @@
     video.addEventListener('ratechange', () => {
       if (video === currentVideo) report({rate: video.playbackRate});
     });
-    video.addEventListener('emptied', () => { if (G.video === video) cancelGesture(); });
+    for (const event of ['pause', 'ended', 'emptied']) {
+      video.addEventListener(event, () => {
+        if (keyboardBoost?.video === video) endKeyboardBoost();
+        if (event === 'emptied' && G.video === video) cancelGesture();
+      });
+    }
   }
 
   function tick() {

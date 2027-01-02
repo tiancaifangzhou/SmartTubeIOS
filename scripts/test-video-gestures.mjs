@@ -243,3 +243,67 @@ test('adaptive span uses half the duration with a 30 second floor and a 600 seco
     }
     assert.deepEqual(e.seeks,[15,75,300]);
 });
+
+test('keyboard playback and seeking work with both normal and Shorts controls', () => {
+    for (const shortsPlayer of [false,true]) {
+        const e=fixture({shortsPlayer});
+        const key=e.window.__smartTubeKeyboard;
+        key('toggle');
+        assert.equal(e.video.paused,true);
+        key('toggle');
+        assert.equal(e.video.paused,false);
+        key('seek',-5);
+        assert.match(e.toast,/1:35/);
+        key('seek',5);
+        e.video.currentTime=2;
+        key('seek',-10);
+        e.video.currentTime=1198;
+        key('seek',10);
+        assert.deepEqual(e.seeks,[95,105,0,1199.95]);
+        assert.ok(e.messages.some(m=>m.type==='surfaceTap' && m.controlsVisible));
+    }
+});
+test('keyboard skips leave live streams and advertisements alone', () => {
+    const e=fixture();
+    e.video.duration=Infinity;
+    e.window.__smartTubeKeyboard('seek',5);
+    e.video.duration=1200;
+    e.root.classList.add('ad-showing');
+    e.window.__smartTubeKeyboard('seek',-5);
+    e.window.__smartTubeKeyboard('boost');
+    assert.deepEqual(e.seeks,[]);
+    assert.equal(e.video.playbackRate,1.25);
+});
+test('right hold restores the actual previous rate without ever seeking', () => {
+    for (const event of ['restore','blur','pagehide','pause','ended','emptied','visibilitychange','touch']) {
+        const e=fixture();
+        const key=e.window.__smartTubeKeyboard;
+        key('boost');
+        key('boost');
+        assert.equal(e.video.playbackRate,2);
+        if (event==='restore') key('restore');
+        else if (event==='touch') e.start();
+        else if (event==='visibilitychange') { e.document.hidden=true; e.document.fire(event); }
+        else if (['blur','pagehide'].includes(event)) e.window.fire(event);
+        else e.video.fire(event);
+        assert.equal(e.video.playbackRate,1.25,event);
+        key('restore');
+        assert.deepEqual(e.seeks,[]);
+    }
+});
+test('keyboard hold respects pause, faster playback and later manual speed changes', () => {
+    const e=fixture();
+    const key=e.window.__smartTubeKeyboard;
+    e.video.paused=true;
+    key('boost');
+    assert.equal(e.video.playbackRate,1.25);
+    e.video.paused=false;
+    e.video.playbackRate=3;
+    key('boost');
+    assert.equal(e.video.playbackRate,3);
+    e.video.playbackRate=1.5;
+    key('boost');
+    e.video.playbackRate=1.75;
+    key('restore');
+    assert.equal(e.video.playbackRate,1.75);
+});

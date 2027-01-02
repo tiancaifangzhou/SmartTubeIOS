@@ -39,6 +39,92 @@ struct EmbedCaptionSessionTests {
         #expect(session.liveText.isEmpty)
     }
 
+    @Test func deviceOnlyAppliesToTheSelectedVideo() {
+        let session = EmbedCaptionSession()
+        session.choose(.device)
+        session.liveOutput = "旧译文"
+        let request = session.translationRequest
+        #expect(session.usesDeviceTranslation)
+        session.reset()
+        session.choose(.automatic)
+        session.translationState = .live
+        session.receiveLine("Next video", source: "en", time: 1)
+        #expect(session.translationRequest != request)
+        #expect(session.automatic)
+        #expect(!session.usesDeviceTranslation)
+        #expect(session.liveOutput.isEmpty)
+    }
+
+    @Test func switchingBetweenCloudAndDeviceDiscardsOldCues() {
+        let session = EmbedCaptionSession()
+        session.choose(.device)
+        session.liveOutput = "本机"
+        session.choose(.language("zh-Hans"))
+        session.translationState = .live
+        session.receiveLine("English", source: "en", time: 1)
+        #expect(session.liveOutput.isEmpty)
+        #expect(session.cloudChinese)
+        #expect(!session.usesDeviceTranslation)
+        session.translatedCaptions.captionCues = WebVTTParser().parseVTT(
+            "WEBVTT\n\n00:00:03.000 --> 00:00:05.000\n云端")
+        #expect(session.updatePlayhead(3))
+        #expect(session.cloudChinese)
+        session.choose(.device)
+        #expect(!session.cloudChinese)
+        #expect(session.usesDeviceTranslation)
+        #expect(session.translatedCaptions.captionCues.isEmpty)
+        #expect(!session.updatePlayhead(4))
+    }
+
+    @Test func noImplicitDeviceTranslationWhenSourceOnly() {
+        let session = EmbedCaptionSession()
+        for choice in [
+            EmbedCaptionSession.Choice.automatic, .language("zh-Hans"), .language("zh-Hant"), .original, .off,
+        ] {
+            session.choose(.device)
+            session.liveOutput = "本机"
+            session.choose(choice)
+            if choice != .off { session.translationState = .live }
+            #expect(session.choice == choice)
+            #expect(!session.usesDeviceTranslation)
+            #expect(session.liveOutput.isEmpty)
+        }
+    }
+
+    @Test func automaticFallbackRequiresFailedCloudAndNonChineseInput() {
+        guard #available(iOS 18, *) else { return }
+        let session = EmbedCaptionSession()
+        session.choose(.automatic)
+        session.translationState = .live
+        session.receiveLine("Original", source: "en", time: 1)
+        #expect(!session.usesDeviceTranslation)
+        session.cloudFailed = true
+        #expect(session.usesDeviceTranslation)
+        session.receiveLine("", source: "en", time: 2)
+        #expect(session.usesDeviceTranslation)
+        session.receiveLine("原字幕", source: "zh-TW", time: 3)
+        #expect(!session.usesDeviceTranslation)
+        session.choose(.automatic)
+        #expect(!session.cloudFailed)
+        session.translationState = .live
+        session.receiveLine("Next video", source: "en", time: 1)
+        #expect(!session.usesDeviceTranslation)
+    }
+
+    @Test func manualCloudRetryDoesNotSwitchBackToDevice() {
+        let session = EmbedCaptionSession()
+        session.choose(.device)
+        session.choose(.language("zh-Hans"))
+        session.translationState = .live
+        session.receiveLine("Original", source: "en", time: 1)
+        session.cloudFailed = true
+        #expect(session.cloudChinese)
+        #expect(!session.usesDeviceTranslation)
+        session.choose(.off)
+        #expect(!session.cloudFailed)
+        #expect(!session.usesDeviceTranslation)
+    }
+
     @Test func offDiscardsPendingTranslation() {
         let session = EmbedCaptionSession()
         session.translationState = .loading

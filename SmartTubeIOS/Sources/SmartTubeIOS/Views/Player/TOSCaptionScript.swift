@@ -111,13 +111,12 @@ enum TOSCaptionScript {
                 const tracks = option('tracklist');
                 return Array.isArray(tracks) ? tracks : [];
             }
-            function startLive(request, preferred) {
+            function activateOriginal(request, preferred) {
                 cancelLive();
                 currentRequest = request;
-                const tracks = [...trackList(), ...(renderer().captionTracks || [])];
-                const base = preferred || chineseTrack(tracks) ||
-                    tracks.find(t => t.languageCode === active().languageCode && !t.translationLanguage) ||
-                    tracks.find(t => !t.translationLanguage);
+                const tracks = [...trackList(), ...(renderer().captionTracks || [])].filter(t => !t.translationLanguage);
+                const base = preferred || tracks.find(t => t.isDefault) || tracks.find(t => t.kind === 'asr') ||
+                    tracks[0] || (active().languageCode ? active() : null);
                 try {
                     player()?.loadModule?.('captions');
                     if (player()?.isSubtitlesOn?.() === false) player().toggleSubtitlesOn?.();
@@ -127,6 +126,11 @@ enum TOSCaptionScript {
                     delete original.translationLanguage;
                     setTrack(original);
                 }
+                return base;
+            }
+            window.__smartTubeOriginal = request => { activateOriginal(request); };
+            function startLive(request, preferred) {
+                const base = activateOriginal(request, preferred);
                 let previous = null;
                 liveTimer = setInterval(() => {
                     if (request !== currentRequest) return;
@@ -151,10 +155,11 @@ enum TOSCaptionScript {
             function setTrack(track) {
                 try { player()?.setOption('captions', 'track', track); } catch {}
             }
+            const isASR = track => track.kind === 'asr' || track.vssId?.startsWith('a.') === true;
             function pick(tracks, code) {
                 return tracks.find(t => t.languageCode === code) ||
                     tracks.find(t => t.languageCode === active().languageCode && t.isTranslatable !== false) ||
-                    tracks.find(t => t.isTranslatable !== false && t.kind !== 'asr') ||
+                    tracks.find(t => t.isTranslatable !== false && !isASR(t)) ||
                     tracks.find(t => t.isTranslatable !== false);
             }
             function chineseTrack(tracks) {
@@ -163,7 +168,8 @@ enum TOSCaptionScript {
                     if (!/^(zh|cmn|yue)(-|$)/.test(tag)) return 99;
                     const variant = /-(hans|cn|sg)(-|$)/.test(tag) ? 0 :
                         /^(zh|cmn)$/.test(tag) ? 1 : 2;
-                    return variant * 2 + Number(t.kind === 'asr');
+                    // Match CaptionTrack.preferredChinese: all manual variants precede ASR.
+                    return (isASR(t) ? 3 : 0) + variant;
                 };
                 return tracks.filter(t => !t.translationLanguage && rank(t) < 99)
                     .sort((a, b) => rank(a) - rank(b))[0];
@@ -171,7 +177,15 @@ enum TOSCaptionScript {
             async function select(code, request, automatic) {
                 cancelLive();
                 currentRequest = request;
-                if (!code) { setTrack({}); return; }
+                if (!code) {
+                    // The native overlay can take over using the same request number.
+                    currentRequest = null;
+                    setTrack({});
+                    try {
+                        if (player()?.isSubtitlesOn?.() === true) player().toggleSubtitlesOff?.();
+                    } catch {}
+                    return;
+                }
                 if (!valid(code)) return;
                 const report = data => {
                     if (request === currentRequest) send({type: 'captionResult', request, code, ...data});
@@ -179,7 +193,10 @@ enum TOSCaptionScript {
                 // Let YouTube handle the original click first. Do not override a working choice.
                 await wait(300);
                 if (request !== currentRequest) return;
-                let source;
+                let source, chinese;
+                // A remembered ASR or translated track can have the same language as a manual one.
+                const selected = () => matches(code) && (!chinese ||
+                    (!active().translationLanguage && (isASR(chinese) || !isASR(active()))));
                 if (automatic || !matches(code) || (isChinese(code) && !hasHan(readLine()))) {
                     try { player()?.loadModule?.('captions'); } catch {}
                     for (let i = 0; i < 8 && !option('tracklist')?.length; i++) {
@@ -196,7 +213,7 @@ enum TOSCaptionScript {
                                 kind: recent.searchParams.get('kind') || ''});
                         }
                     }
-                    const chinese = automatic && chineseTrack([...tracks, ...raw]);
+                    chinese = automatic && chineseTrack([...tracks, ...raw]);
                     if (chinese) code = chinese.languageCode;
                     source = chinese || pick([...tracks, ...raw], code) ||
                         (isChinese(code) && (tracks[0] || raw[0]));
@@ -207,10 +224,31 @@ enum TOSCaptionScript {
                         startLive(request, source);
                         report({sourceOnly: true});
                         const vtt = await translatedText(code, request, source);
-                        if (vtt) report({vtt});
+                        if (request !== currentRequest) return;
+                        if (vtt) {
+                            report({vtt});
+                            return;
+                        }
+                        if (code === 'zh-Hans' && source.isTranslatable !== false) {
+                            // Try the player's own translation after an empty timed-text
+                            // response. Only actual Chinese cues prove success.
+                            cancelLive();
+                            const target = languages().find(t => t.languageCode === code) || {languageCode: code};
+                            setTrack({...source, translationLanguage: target});
+                            for (let i = 0; i < 12; i++) {
+                                await wait(250);
+                                if (request !== currentRequest) return;
+                                if (matches(code) && hasHan(readLine())) {
+                                    report({enabled: true});
+                                    return;
+                                }
+                            }
+                            startLive(request, source);
+                        }
+                        report({cloudFailed: true});
                         return;
                     }
-                    if (source && (!matches(code) || (chinese && active().translationLanguage))) {
+                    if (source && !selected()) {
                         try {
                             if (player()?.isSubtitlesOn?.() === false) player().toggleSubtitlesOn?.();
                         } catch {}
@@ -229,7 +267,7 @@ enum TOSCaptionScript {
                 if (request !== currentRequest) return;
                 // A successful setOption only confirms the preference. A mobile
                 // embed can return that code even if no translated cues arrived.
-                for (let i = 0; i < 10 && matches(code); i++) {
+                for (let i = 0; i < 10 && selected(); i++) {
                     const line = readLine();
                     if (line && (!isChinese(code) || hasHan(line))) {
                         report({enabled: true});
@@ -276,7 +314,7 @@ enum TOSCaptionScript {
                 const tracks = [...(renderer().captionTracks || []), ...trackList()];
                 const track = source || pick(tracks, code);
                 if (!track) return null;
-                const raw = tracks.find(t => t.baseUrl && t.languageCode === track.languageCode &&
+                const raw = tracks.find(t => t.baseUrl && t.languageCode === track.languageCode && isASR(t) === isASR(track) &&
                     (!t.vssId || !track.vssId || t.vssId === track.vssId));
                 const attempted = new Set();
                 // The player may have loaded a fresher caption URL than the one in
@@ -286,7 +324,7 @@ enum TOSCaptionScript {
                 for (let pass = 0; pass < 2; pass++) {
                     if (pass) await wait(750);
                     if (request !== currentRequest || signal.aborted) return null;
-                    const asr = track.kind === 'asr' || track.vssId?.startsWith('a.') === true;
+                    const asr = isASR(track);
                     const latest = playerCaptionURLs().find(url =>
                         url.searchParams.get('lang') === track.languageCode &&
                         (url.searchParams.get('kind') === 'asr') === asr);
@@ -308,7 +346,7 @@ enum TOSCaptionScript {
             }
             window.__smartTubeCaptions = (code, request, automatic = false) => {
                 select(code, request, automatic).catch(() => {
-                    if (currentRequest === request) send({type: 'captionResult', request});
+                    if (currentRequest === request) send({type: 'captionResult', request, cloudFailed: true});
                 });
             };
         })();

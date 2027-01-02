@@ -103,7 +103,7 @@ final class VideoGestureState {
 }
 
 // WebKit can expose read-only media volume. The frame can only flag this limitation.
-// Only an actual one-finger pan on this web view supplies direction, distance and volume.
+// Only a native pan or a local hardware key event can request a system volume change.
 @MainActor @Observable
 final class VideoVolumePan: NSObject, UIGestureRecognizerDelegate {
     @ObservationIgnored private weak var recognizer: UIPanGestureRecognizer?
@@ -111,6 +111,20 @@ final class VideoVolumePan: NSObject, UIGestureRecognizerDelegate {
     @ObservationIgnored private var fallback = false
     var pending: Float?
     private(set) var level: Float?
+    @ObservationIgnored private var hideKeyboardLevel: Task<Void, Never>?
+
+    func adjustFromKeyboard(percent: Int) {
+        guard start == nil else { return }
+        let current = level ?? AVAudioSession.sharedInstance().outputVolume
+        let next = PlayerKeyboard.adjustedVolume(current, percent: percent)
+        level = next
+        pending = next
+        hideKeyboardLevel?.cancel()
+        hideKeyboardLevel = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(900)) } catch { return }
+            self?.level = nil
+        }
+    }
 
     func attach(to webView: WKWebView) {
         guard recognizer == nil else { return }
@@ -143,6 +157,8 @@ final class VideoVolumePan: NSObject, UIGestureRecognizerDelegate {
     @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
         switch pan.state {
         case .began:
+            hideKeyboardLevel?.cancel()
+            level = nil
             start = AVAudioSession.sharedInstance().outputVolume
             update(pan)
         case .changed:
