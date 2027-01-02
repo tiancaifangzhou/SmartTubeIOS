@@ -1,4 +1,5 @@
 #if os(iOS)
+import SmartTubeIOSCore
 import SwiftUI
 import UIKit
 import WebKit
