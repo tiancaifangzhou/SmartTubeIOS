@@ -15,6 +15,8 @@ public struct ShortsPlayerView: View {
     public let startIndex: Int
     @State var videos: [Video]
     #if os(iOS)
+    @Environment(TOSPlayerStateStore.self) private var embedStore: TOSPlayerStateStore?
+    @Environment(PlayerStateStore.self) private var nativeStore: PlayerStateStore?
     @State var vm: ShortsEmbedPlayerViewModel
     /// Pre-warmed VM for Short N+1. Loaded in the background while Short N plays
     /// so swipe-to-next has no black-screen delay. Swapped into `vm` by `goTo(_:)`
@@ -110,12 +112,12 @@ public struct ShortsPlayerView: View {
                 VideoVolumeOverlay(volume: vm.gestures.volume)
                 if !isTransitioning {
                     PlayerKeyboardControls(
-                        volume: vm.gestures.volume, surfaceTapRevision: vm.surfaceTapRevision,
-                        bridge: vm.keyboardBridge, videoID: vm.videoId, ready: vm.isReady, back: { dismiss() }
+                        volume: vm.gestures.volume,
+                        bridge: vm.keyboardBridge, videoID: vm.videoId, back: { dismiss() }
                     ) { action in
                         action.sendToEmbed(vm.eval)
                     }
-                    .allowsHitTesting(false)
+                    .frame(width: 1, height: 1)
                     .id(vm.videoId)
                 }
                 EmbedCaptionOverlay(session: vm.captionSession, liveInset: 150, cueInset: 110)
@@ -291,6 +293,11 @@ public struct ShortsPlayerView: View {
             #endif
             .ignoresSafeArea()
             .onAppear {
+                #if os(iOS)
+                // Shorts uses its own cover and bypasses PlayerRouter.open.
+                if embedStore?.presentation == .miniPlayer { embedStore?.stop() }
+                if nativeStore?.presentation == .miniPlayer { nativeStore?.stop() }
+                #endif
                 if vm.currentVideoId == videos[currentIndex].id {
                     if vm.wasPlayingBeforeSuspend { vm.resume() }
                 } else {

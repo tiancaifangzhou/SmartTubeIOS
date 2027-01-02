@@ -8,12 +8,12 @@ const source = readFileSync(new URL('../SmartTubeIOS/Sources/SmartTubeIOS/Views/
     import.meta.url), 'utf8').split('#"""')[1].split('"""#')[0];
 
 function embed({ reject = false, empty = false, disabled = false, extra = [], rendered = '你好',
-    initial = {}, resources = [], respond, onWait, raw = true, list = true, captionNode, textTracks = [] } = {}) {
+    initial = {}, resources = [], respond, onWait, currentTime = 2588, raw = true, list = true, captionNode, textTracks = [] } = {}) {
     const messages = [], requests = [], changes = [];
     const track = {languageCode: 'en', kind: 'asr', isTranslatable: true,
         baseUrl: 'https://www.youtube.com/api/timedtext?lang=en&kind=asr&sig=A%2BB&fmt=srv3'};
     let click, tick, active = initial;
-    const video = {textTracks, currentTime: 2588, paused: false, readyState: 4};
+    const video = {textTracks, currentTime, paused: false, readyState: 4};
     const player = {
         isSubtitlesOn: () => !disabled,
         getPlayerResponse: () => ({captions: {playerCaptionsTracklistRenderer: {
@@ -171,7 +171,7 @@ test('automatic translation retains original and streams changes even when YouTu
     assert.equal(e.changes.at(-1).languageCode, 'en');
     assert.equal(e.changes.at(-1).translationLanguage, undefined);
     assert.equal(e.messages[1].cloudFailed, true);
-    assert.equal(e.requests.length, 2);
+    assert.deepEqual(e.requests.map(url => new URL(url).searchParams.get('fmt')), ['vtt','vtt','json3']);
     e.show('first line');
     e.show('first line');
     e.show('second line');
@@ -494,4 +494,158 @@ test('translated overlays measure the visible YouTube text, including CSS transf
     captionNode.style.fontSize='12px';
     e.show('hidden');
     assert.equal(styles().length, 3);
+});
+
+const vttAtResume = 'WEBVTT\n\n00:43:08.000 --> 00:43:10.000\n恢复后的中文';
+const jsonAtResume = JSON.stringify({events:[
+    {tStartMs:2588000,dDurationMs:2000,segs:[{utf8:'恢复后的'},{utf8:'中文'}]},
+    {tStartMs:2590000,dDurationMs:500,segs:[{utf8:'\n'}]}
+]});
+test('manual cloud uses the current translated player resource, ignoring other videos, domains and destinations', async () => {
+    const current='https://www.youtube.com/api/timedtext?v=abc&lang=en&kind=asr&sig=K%2B9&fmt=json3&tlang=zh-Hans';
+    const resources=[current,current.replace('abc','else'),current.replace('www.youtube.com','example.com'),
+        current.replace('Hans','Hant'),current.replace('lang=en','lang=fr')];
+    const e=embed({resources, rendered:'source',respond:url=>({ok:true,
+        text:async()=>url.href===current ? jsonAtResume : ''})});
+    e.select('zh-Hans',61);
+    await settle();
+    assert.match(e.messages.at(-1).vtt || '',/00:43:08.000 --> 00:43:10.000\n恢复后的中文/);
+    assert.deepEqual(e.requests,[current]);
+});
+
+test('cloud retries in JSON3 when the VTT response is empty without altering signed parameters', async () => {
+    const e=embed({rendered:'source',respond:url=>({ok:true,
+        text:async()=>url.searchParams.get('fmt')==='json3'?jsonAtResume:''})});
+    e.select('zh-Hans',62);
+    await settle();
+    assert.match(e.messages.at(-1).vtt || '',/恢复后的中文/);
+    assert.ok(e.requests.every(u=>u.includes('sig=A%2BB') && u.includes('tlang=zh-Hans')));
+});
+
+test('an alternate translatable source is used if the preferred source has no translation', async () => {
+    const alt={languageCode:'fr',isTranslatable:true,baseUrl:'https://www.youtube.com/api/timedtext?v=abc&lang=fr'};
+    const e=embed({rendered:'source',initial:{languageCode:'en'},extra:[alt],
+        respond:url=>({ok:true,text:async()=>url.searchParams.get('lang')==='fr'?vttAtResume:''})});
+    e.select('zh-Hans',63);
+    await settle();
+    assert.match(e.messages.at(-1).vtt || '',/恢复后的中文/);
+    assert.ok(e.requests.some(u=>u.includes('lang=fr') && u.includes('tlang=zh-Hans')));
+});
+
+test('a silent opening does not lose a translated cue after 14 seconds', async () => {
+    let elapsed=0;
+    const e=embed({empty:true,rendered:'',onWait:({active,ms})=>{
+        if (active.translationLanguage) elapsed+=ms;
+        return elapsed>=14000?'终于开始说话了':'';
+    }});
+    e.select('zh-Hans',64);
+    await settle();
+    assert.equal(e.messages.at(-1).enabled,true);
+    assert.ok(!e.messages.some(m=>m.cloudFailed));
+});
+
+test('manual cloud can recover when an actual source line arrives after fallback, at most once', async () => {
+    let ready=false;
+    const e=embed({rendered:'source',respond:()=>({ok:true,text:async()=>ready?vttAtResume:''})});
+    e.select('zh-Hans',65);
+    await settle();
+    assert.equal(e.messages.at(-1).cloudFailed,true);
+    const before=e.requests.length;
+    ready=true;
+    e.show('a new line');
+    await settle();
+    assert.match(e.messages.at(-1).vtt || '',/恢复后的中文/);
+    e.show('next sentence');
+    await settle();
+    assert.equal(e.requests.length,before+1);
+});
+
+test('late cloud recovery does not override a switch to device translation', async () => {
+    let ready=false, finish;
+    const e=embed({rendered:'source',respond:()=>ready ? new Promise(resolve=>{finish=resolve;}) :
+        {ok:true,text:async()=>''}});
+    e.select('zh-Hans',66);
+    await settle();
+    ready=true;
+    e.show('a new line');
+    await settle();
+    assert.equal(typeof finish,'function');
+    e.device(67);
+    finish({ok:true,text:async()=>vttAtResume});
+    await settle();
+    assert.ok(!e.messages.some(m=>m.vtt));
+});
+
+test('an active original can be translated before the track list becomes available', async () => {
+    const e=embed({list:false,raw:false,rendered:'English',initial:{languageCode:'en',kind:'asr'},
+        onWait:({active})=>active.translationLanguage?'实际的中文译文':'English'});
+    e.select('zh-Hans',68);
+    await settle();
+    assert.equal(e.messages.at(-1).enabled,true);
+    assert.equal(e.requests.length,0);
+});
+
+test('a translated track exposed as a language tag still requires visible Chinese text', async () => {
+    for (const line of ['原来的英语已翻译','still English']) {
+        const e=embed({rendered:line,empty:true,initial:{languageCode:'en',translationLanguage:'zh-Hans'},
+            onWait:({active})=>{if(active.translationLanguage) active.translationLanguage='zh-Hans';}});
+        e.select('zh-Hans',69);
+        await settle();
+        assert.equal(Boolean(e.messages.at(-1).enabled),line!=='still English');
+        if(line!=='still English') assert.equal(e.requests.length,0);
+    }
+});
+
+test('JSON metadata, malformed cues and untranslated text do not count as cloud success', async () => {
+    const e=embed({rendered:'source',respond:()=>({ok:true,text:async()=>JSON.stringify({name:'中文',events:[
+        {tStartMs:0,dDurationMs:0,segs:[{utf8:'错误'}]},
+        {tStartMs:0,dDurationMs:1500,segs:[{utf8:'English only'}]}
+    ]})})});
+    e.select('zh-Hans',70);
+    await settle();
+    assert.equal(e.messages.at(-1).cloudFailed,true);
+    assert.ok(!e.messages.some(m=>m.vtt || m.enabled));
+});
+
+test('a rate-limited translation does not keep fetching the same endpoint', async () => {
+    const e=embed({rendered:'source',respond:()=>({ok:false,status:429})});
+    e.select('zh-Hans',71);
+    await settle();
+    e.show('next');
+    await settle();
+    assert.equal(e.requests.length,1);
+    assert.ok(e.messages.some(m=>m.cloudFailed && m.issue==='limited'));
+});
+
+test('manual Chinese recovers timed text at the start and at resume, without needing a seek', async () => {
+    for (const currentTime of [0,2588]) {
+        const e=embed({currentTime,rendered:'source',respond:url=>({ok:true,text:async()=>
+            url.searchParams.get('fmt')==='json3' ? JSON.stringify({events:[
+                {tStartMs:0,dDurationMs:1500,segs:[{utf8:'片头字幕'}]},
+                {tStartMs:2588000,dDurationMs:1250,segs:[{utf8:'后续字幕'}]}
+            ]}):''})});
+        e.select('zh-Hans',72);
+        await settle();
+        const result=e.messages.at(-1);
+        assert.match(result.vtt,/00:00:00.000 --> 00:00:01.500\n片头字幕/);
+        assert.match(result.vtt,/00:43:08.000 --> 00:43:09.250\n后续字幕/);
+        assert.equal(result.issue,undefined);
+    }
+});
+
+test('cloud failure descriptions contain no URLs and clear after a successful retry', async () => {
+    for (const [status,text,reason] of [[403,'','denied'],[200,'','empty'],[200,'English','untranslated']]) {
+        let fail=true;
+        const e=embed({rendered:'source',respond:()=>({ok:!fail||status===200,status:fail?status:200,
+            text:async()=>fail?text:vttAtResume})});
+        e.select('zh-Hans',73);
+        await settle();
+        assert.equal(e.messages.at(-1).issue,reason);
+        assert.ok(!JSON.stringify(e.messages).includes('sig='));
+        fail=false;
+        e.select('zh-Hans',74);
+        await settle();
+        assert.match(e.messages.at(-1).vtt,/恢复后的中文/);
+        assert.equal(e.messages.at(-1).issue,undefined);
+    }
 });

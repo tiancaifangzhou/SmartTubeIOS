@@ -23,6 +23,7 @@ extension TOSPlayerViewModel {
     ///   `WKScriptMessage.frameInfo` — see `embedFrameInfo`'s doc comment for why
     ///   this is the missing link that fixes `play/seekTo/setPlaybackRate`.
     func handleScriptMessage(_ body: String, frameInfo: WKFrameInfo) {
+        guard !isRetired else { return }
         guard let data = body.data(using: .utf8),
             let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let type = json["type"] as? String
@@ -151,6 +152,7 @@ extension TOSPlayerViewModel {
 
         case "muteChange":
             let nowMuted = (json["muted"] as? Bool) ?? false
+            isMuted = nowMuted
             let wasMuted = (json["prevMuted"] as? Bool) ?? !nowMuted
             let muteT = (json["t"] as? Double) ?? 0
             tosLog.notice(
@@ -196,6 +198,7 @@ extension TOSPlayerViewModel {
             )
 
         case "tick":
+            if let muted = json["muted"] as? Bool, muted != isMuted { isMuted = muted }
             let t = (json["t"] as? Double) ?? 0
             let s = (json["state"] as? Int) ?? 999
             currentTime = t

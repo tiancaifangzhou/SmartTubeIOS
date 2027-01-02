@@ -34,6 +34,28 @@ extension TOSPlayerStateStore: FullScreenPlayerDismissible {}
 /// while the player is on screen.
 final class LandscapeAwareHostingController: UIHostingController<AnyView> {
     var onDismiss: (() -> Void)?
+    weak var playerKeys: PlayerKeyboardControls.Controller?
+
+    override var keyCommands: [UIKeyCommand]? {
+        guard playerKeys?.active == true else { return super.keyCommands }
+        let shortcuts = PlayerKeyboardControls.Controller.shortcuts.keys.map { input in
+            let command = UIKeyCommand(input: input, modifierFlags: [], action: #selector(playerShortcut(_:)))
+            command.wantsPriorityOverSystemBehavior = true
+            return command
+        }
+        return shortcuts + (super.keyCommands ?? [])
+    }
+
+    @objc private func playerShortcut(_ command: UIKeyCommand) {
+        playerKeys?.shortcut(command)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // WebKit can become first responder during the cover transition.
+        // Recheck after presentation without depending on a surface tap.
+        playerKeys?.connect()
+    }
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
         OrientationManager.shared.playerIsActive ? .allButUpsideDown : .portrait

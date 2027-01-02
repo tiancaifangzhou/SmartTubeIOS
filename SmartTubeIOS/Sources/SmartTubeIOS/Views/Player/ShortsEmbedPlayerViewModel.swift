@@ -145,6 +145,18 @@ final class ShortsEmbedPlayerViewModel: NSObject {
     /// performs the initial `loadHTMLString` (`startEmbed`) or an iframe-src swap
     /// (`swapEmbed`).
     private var hasStarted = false
+    private var initialLoad: Task<Void, Never>?
+
+    func unloadEmbed() {
+        initialLoad?.cancel()
+        initialLoad = nil
+        hasStarted = false
+        isReady = false
+        videoId = ""
+        embedFrameInfo = nil
+        webView.stopLoading()
+        webView.loadHTMLString("", baseURL: nil)
+    }
     /// Strong reference to the WKWebView's navigation delegate (WKWebView retains it
     /// weakly).
     private var navigationDelegate: ShortsNavigationDelegate?
@@ -273,6 +285,9 @@ final class ShortsEmbedPlayerViewModel: NSObject {
     /// spike. Resets all per-video `@Observable` state before loading, per the design
     /// spec's Data Flow section.
     func loadShort(video: Video) {
+        let canSwap = hasStarted && isReady
+        playPauseEpoch &+= 1
+        initialLoad?.cancel()
         transitionWatchHistory(to: video.id)
 
         sponsorTask?.cancel()
@@ -293,7 +308,7 @@ final class ShortsEmbedPlayerViewModel: NSObject {
         videoEnded = false
         embedFrameInfo = nil
         hasReceivedFirstTick = false
-        loadWasSwap = hasStarted
+        loadWasSwap = canSwap
         bridgePingCount = 0
         sponsorSegments = []
         currentToastSegment = nil
@@ -308,16 +323,19 @@ final class ShortsEmbedPlayerViewModel: NSObject {
             nil, nil, true
         )
 
-        if hasStarted {
+        if canSwap {
             swapEmbed(to: video.id)
         } else {
+            if hasStarted { webView.stopLoading() }
             hasStarted = true
             // Sync YouTube cookies from HTTPCookieStorage → WKWebsiteDataStore
             // BEFORE startEmbed's loadHTMLString. Mirrors TOSPlayerViewModel's
             // startIfNeeded fix (same root cause — see TOSPlayerViewModel.swift
             // doc comment for syncYouTubeCookiesIntoWKWebView).
-            Task { @MainActor in
+            initialLoad = Task { @MainActor [weak self] in
+                guard let self else { return }
                 await self.syncYouTubeCookiesIntoWKWebView()
+                guard !Task.isCancelled, self.videoId == video.id else { return }
                 self.startEmbed(videoId: video.id)
             }
         }
@@ -457,7 +475,7 @@ final class ShortsEmbedPlayerViewModel: NSObject {
     // Identical eval()-based pattern to TOSPlayerViewModel.swift:292-388 — see
     // `embedFrameInfo`'s doc comment for why frame-targeting is required.
 
-    func play() {
+    func play(explicit: Bool = true) {
         playPauseEpoch &+= 1
         let myEpoch = playPauseEpoch
         // Wait for any in-flight pauseAllMediaPlayback() (from a just-prior pause())
@@ -467,9 +485,11 @@ final class ShortsEmbedPlayerViewModel: NSObject {
         Task { [weak self] in
             await priorPause?.value
             guard let self, self.playPauseEpoch == myEpoch else { return }
+            let intent =
+                explicit ? "window.__smartTubeAllowPlay?.(v);" : "if(window.__smartTubeManuallyPaused?.(v))return;"
             self.eval(
                 "play",
-                "(function(){var v=document.querySelector('video');var ifr=document.querySelectorAll('iframe').length;if(v){v.play();}return {found: !!v, iframes: ifr, paused: v ? v.paused : null};})();"
+                "(function(){var v=document.querySelector('video');if(v){\(intent)v.play();}})();"
             )
             // Defense-in-depth: even after awaiting the prior pause, a late-landing
             // pause from some other source (e.g. WebKit's own stall handling) can
@@ -481,7 +501,7 @@ final class ShortsEmbedPlayerViewModel: NSObject {
             guard !Task.isCancelled, self.playPauseEpoch == myEpoch else { return }
             self.eval(
                 "verifyPlay",
-                "(function(){var v=document.querySelector('video');if(v&&v.paused){v.play();}return {paused: v?v.paused:null};})();"
+                "(function(){var v=document.querySelector('video');if(v&&v.paused&&!window.__smartTubeManuallyPaused?.(v)){v.play();}return {paused: v?v.paused:null};})();"
             )
         }
     }

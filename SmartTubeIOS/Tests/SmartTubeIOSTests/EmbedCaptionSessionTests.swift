@@ -141,6 +141,27 @@ struct EmbedCaptionSessionTests {
         #expect(!session.usesDeviceTranslation)
     }
 
+    @Test func manualCloudRecoveryAtStartAndResume() {
+        let captions = WebVTTParser().parseVTT(
+            "WEBVTT\n\n00:00:00.000 --> 00:00:01.500\n片头字幕\n\n00:43:08.000 --> 00:43:09.250\n后续字幕")
+        for (time, text) in [(0.0, "片头字幕"), (2588.0, "后续字幕")] {
+            let session = EmbedCaptionSession()
+            session.choose(.language("zh-Hans"))
+            session.translationState = .live
+            session.receiveLine("Original", source: "en", time: time)
+            session.cloudIssue = .empty
+            session.cloudFailed = true
+            #expect(!session.usesDeviceTranslation)
+            session.translatedCaptions.captionCues = captions
+            #expect(session.updatePlayhead(time))
+            #expect(session.translationState == .overlay)
+            #expect(session.translatedCaptions.currentCaptionCue?.text == text)
+            session.choose(.automatic)
+            #expect(session.cloudIssue == nil)
+            #expect(!session.cloudFailed)
+        }
+    }
+
     @Test func offDiscardsPendingTranslation() {
         let session = EmbedCaptionSession()
         session.translationState = .loading

@@ -206,6 +206,7 @@ public struct TOSPlayerView: View {
                     )
                     .ignoresSafeArea()
                     #if os(iOS)
+                    .id(ObjectIdentifier(vm))
                     .onAppear { applyWebViewInsetBehavior(vm.webView, insets: geo.safeAreaInsets) }
                     .onChange(of: geo.safeAreaInsets) { _, insets in
                         applyWebViewInsetBehavior(vm.webView, insets: insets)
@@ -239,13 +240,13 @@ public struct TOSPlayerView: View {
                     VideoVolumeOverlay(volume: vm.gestures.volume)
                     if !showPlaybackSettings && !showChaptersSheet && !showCommentsSheet && reportSegmentAlert == nil {
                         PlayerKeyboardControls(
-                            volume: vm.gestures.volume, surfaceTapRevision: vm.surfaceTapRevision,
-                            bridge: vm.keyboardBridge, videoID: vm.videoId, ready: vm.isReady,
+                            volume: vm.gestures.volume,
+                            bridge: vm.keyboardBridge, videoID: vm.videoId,
                             back: { tosState.minimize() }
                         ) { action in
                             action.sendToEmbed(vm.eval)
                         }
-                        .allowsHitTesting(false)
+                        .frame(width: 1, height: 1)
                         .id(ObjectIdentifier(vm))
                     }
 
@@ -327,7 +328,7 @@ public struct TOSPlayerView: View {
                 // animation has finished. Calling startIfNeededWhenWindowReady from
                 // a Task @MainActor here was unreliable — the Task was being
                 // cancelled by SwiftUI's re-render cycle before the sleep
-                // completed. The window callback uses DispatchQueue.main.asyncAfter
+                // completed. The window callback schedules a session-owned task
                 // inside the view model, which isn't subject to view-lifecycle
                 // cancellation. startIfNeeded() (without "WhenWindowReady") is a
                 // no-op fallback kept for safety in case the callback is missed.
@@ -344,21 +345,8 @@ public struct TOSPlayerView: View {
                     isLandscapeLocked || vm.gestures.wide || store.settings.landscapeAlwaysPlay || physicallyLandscape
                 #endif
             }
-            // Pause the embedded <video> element when this view leaves the hierarchy.
-            //
-            // On macOS: fires on Esc or fallback — always pause + checkpoint.
-            //
-            // On iOS: fires both on minimize (→ mini-player, audio SHOULD continue)
-            // and on full stop (TOSPlayerStateStore.stop() was called). We only pause
-            // when the store says we're fully stopped (.hidden); TOSPlayerStateStore
-            // .minimize() intentionally does NOT pause so audio keeps playing.
-            // TOSPlayerStateStore.stop() calls vm.pause() itself before releasing the vm.
-            //
-            // saveProgress() mirrors the standard PlayerView's vm.suspend()/vm.stop() —
-            // both of which checkpoint the watch position from the same onDisappear hook
-            // (see PlayerView+Lifecycle.swift). Without it, closing a TOS-played video
-            // silently lost the watch position (resume-from-last-position and "continue
-            // watching"/history never worked for TOS sessions — see WatchtimeTracker).
+            // On iOS the store retires outgoing sessions. Minimizing keeps
+            // the current session alive, including its explicit pause state.
             .onDisappear {
                 #if os(iOS)
                 controlsHideTask?.cancel()
@@ -366,7 +354,7 @@ public struct TOSPlayerView: View {
                 UIDevice.current.endGeneratingDeviceOrientationNotifications()
                 OrientationManager.shared.playerIsActive = false
                 // On iOS, only pause when fully stopped — not when minimizing to mini-player.
-                // TOSPlayerStateStore.stop() already calls vm.pause() + vm.saveProgress()
+                // TOSPlayerStateStore.stop() already retires the session
                 // before releasing the vm, so we only log here in that case.
                 guard tosState.presentation == .hidden else {
                     tosViewLog.notice(
@@ -383,7 +371,6 @@ public struct TOSPlayerView: View {
                     "[TOSPlayerView] onDisappear — videoId=\(self.video.id, privacy: .public) playerState=\(String(describing: vm.playerState), privacy: .public) currentTime=\(vm.currentTime, format: .fixed(precision: 1))s — pausing & checkpointing"
                 )
                 vm.pause()
-                vm.saveProgress()
                 #endif
             }
             #if os(macOS)
@@ -406,12 +393,13 @@ public struct TOSPlayerView: View {
             // Restore saved watch position asynchronously.
             // We seek once the player reports .playing or .paused (i.e. after onReady fires)
             // so the IFrame API is ready to accept seekTo() calls.
-            .task {
-                let saved = await VideoStateStore.shared.state(for: video.id)?.position ?? 0
+            .task(id: ObjectIdentifier(vm)) {
+                let saved = await VideoStateStore.shared.state(for: vm.videoId)?.position ?? 0
                 guard saved > 1 else { return }
                 // Poll briefly for player readiness before seeking.
                 for _ in 0..<20 {
-                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                    guard !vm.isRetired else { return }
                     guard vm.isReady else { continue }
                     vm.seekTo(saved)
                     return
@@ -507,12 +495,6 @@ public struct TOSPlayerView: View {
     // "back button is too low and doesn't work" regression reported on-device.
     private func backButton(vm: TOSPlayerViewModel) -> some View {
         VStack {
-            // Tighter spacing/padding than usual (4pt gaps, 9pt circle padding) —
-            // with 4 items in this row (back, speed, more, lock) the wider defaults
-            // pushed far enough right to crowd into the IFrame's own native
-            // top-right icons (volume/CC), especially on narrower
-            // screens. This keeps the whole cluster more compact so there's a
-            // visible gap before YouTube's own controls start.
             HStack(spacing: 4) {
                 Button {
                     tosState.minimize()
@@ -554,6 +536,21 @@ public struct TOSPlayerView: View {
 
                 Spacer(minLength: 0)
                 if UIDevice.current.userInterfaceIdiom == .pad {
+                    Button {
+                        vm.eval("toggleMute", "window.__smartTubeToggleMute?.();")
+                        showControls()
+                    } label: {
+                        Image(systemName: vm.isMuted ? AppSymbol.mutedSpeaker : AppSymbol.speaker)
+                            .font(.title2)
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .background(.black.opacity(0.55), in: Circle())
+                            .contentShape(Rectangle())
+                    }
+                    .disabled(!vm.isReady)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(vm.isMuted ? "取消静音" : "静音")
+                    .accessibilityIdentifier(AccessibilityID.playbackMute)
                     TOSPlaybackSettingsButton(vm: vm, isPresented: $showPlaybackSettings)
                         .padding(.trailing, 8)
                 }
@@ -1042,7 +1039,7 @@ private struct YouTubeWebPlayerView: UIViewRepresentable {
         // already key when the WKWebView is added to it (the cover-present
         // animation runs in a key window, not a window that's about to
         // become key), so `UIWindow.didBecomeKeyNotification` never fires.
-        // The 1.5s asyncAfter inside TOSPlayerViewModel.startIfNeededWhenWindowReady
+        // The startup delay inside TOSPlayerViewModel.startIfNeededWhenWindowReady
         // is the actual delay that lets the cover-present complete before
         // loadEmbed runs.
         if let cb = onWindowReady {

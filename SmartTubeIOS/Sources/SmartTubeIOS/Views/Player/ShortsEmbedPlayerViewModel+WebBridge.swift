@@ -26,6 +26,8 @@ extension ShortsEmbedPlayerViewModel {
     ///   `WKScriptMessage.frameInfo` — see `embedFrameInfo`'s doc comment for why
     ///   this is the missing link that fixes `play/seekTo/setPlaybackRate`.
     func handleScriptMessage(_ body: String, frameInfo: WKFrameInfo) {
+        guard !videoId.isEmpty else { return }
+        if let id = frameInfo.request.url.flatMap(ShortsEmbedURL.videoId(fromEmbedURL:)), id != videoId { return }
         guard let data = body.data(using: .utf8),
             let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let type = json["type"] as? String
@@ -62,35 +64,8 @@ extension ShortsEmbedPlayerViewModel {
             )
 
         case "ready":
-            // STALE-LOAD GUARD: if loadShort(video:) was called again before this
-            // frame's "ready" arrived (e.g. two swipes/auto-advances within the
-            // same ~100-200ms JS round-trip window — confirmed happening via the
-            // per-VM/videoId log tags added in #275), this message belongs to an
-            // ABANDONED load, not the currently-intended video. Accepting it would
-            // poison `embedFrameInfo` with a detached frame — every later eval()
-            // (play/pause/setPlaybackRate) would then silently target dead content,
-            // which is exactly the "JS bridge says ready but nothing ever plays"
-            // symptom #275 was chasing. Detect by comparing the frame's own embed
-            // URL (which encodes its videoId) against `self.videoId` (the video
-            // loadShort(_:) most recently set) — they only match for the load this
-            // VM is actually waiting on.
-            let frameVideoId = frameInfo.request.url.flatMap(ShortsEmbedURL.videoId(fromEmbedURL:))
-            if let frameVideoId, frameVideoId != videoId {
-                shortsLog.notice(
-                    "[\(self.logTag, privacy: .public)] [ytCallback] ready DISCARDED — stale load for videoId=\(frameVideoId, privacy: .public), current videoId=\(self.videoId, privacy: .public)"
-                )
-                break
-            }
-
-            // Cancel the "ready" timeout started by loadShort() — see
-            // startReadyTimeout(for:) (ShortsEmbedPlayerViewModel.swift).
             readyTimeoutTask?.cancel()
             readyTimeoutTask = nil
-
-            // CAPTURE the embed iframe's frame info — `embedFrameInfo` is reset to
-            // nil in loadShort(), so each iframe-src swap re-captures its own
-            // frame here exactly once. See embedFrameInfo's doc comment
-            // (ShortsEmbedPlayerViewModel.swift) for the full root-cause story.
             if embedFrameInfo == nil {
                 embedFrameInfo = frameInfo
                 shortsLog.notice(

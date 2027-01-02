@@ -30,7 +30,7 @@ function fixture(url = 'https://www.youtube.com/embed/bazx80pJEak') {
         get last() {return messages.at(-1);}};
 }
 
-test('only embed settings controls are hidden; no subtitle or volume controls are targeted', () => {
+test('iPad replaces the gear, mute and CC buttons while retaining the caption text and timeline', () => {
     for (const url of ['https://www.youtube.com/watch?v=test','https://example.com/embed/test']) {
         const e=fixture(url);
         assert.equal(e.action,undefined);
@@ -39,7 +39,11 @@ test('only embed settings controls are hidden; no subtitle or volume controls ar
     const e=fixture();
     assert.match(e.styles[0],/\.ytp-settings-button/);
     assert.match(e.styles[0],/aria-label="设置"/);
-    assert.doesNotMatch(e.styles[0],/字幕|caption|volume|音量|subtitles|ytp-chrome/i);
+    assert.match(e.styles[0],/\.ytp-subtitles-button/);
+    assert.match(e.styles[0],/\.ytp-mute-button/);
+    assert.match(e.styles[0],/aria-label\^="字幕"/);
+    assert.match(e.styles[0],/aria-label\^="取消静音"/);
+    assert.doesNotMatch(e.styles[0],/caption-window|captions-text|caption-segment|ytp-progress|ytp-chrome/i);
 });
 
 test('only supported resolutions are offered, with the currently rendered resolution shown', () => {

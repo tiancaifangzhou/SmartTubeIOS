@@ -91,12 +91,12 @@ extension ShortsEmbedPlayerViewModel {
     func handleForeground() {
         guard wasPlayingBeforeSuspend else { return }
         wasPlayingBeforeSuspend = false
-        play()
+        play(explicit: false)
     }
 
     func resume() {
         wasPlayingBeforeSuspend = false
-        play()
+        play(explicit: false)
     }
 
     func stop() {
@@ -107,6 +107,7 @@ extension ShortsEmbedPlayerViewModel {
         sponsorTask?.cancel()
         sponsorTask = nil
         saveProgress()
+        unloadEmbed()
     }
 }
 #endif  // !os(tvOS)

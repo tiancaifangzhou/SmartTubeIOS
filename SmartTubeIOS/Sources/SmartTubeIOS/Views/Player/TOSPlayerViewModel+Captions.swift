@@ -34,6 +34,23 @@ final class EmbedCaptionSession {
     private(set) var choice: Choice = .off
     var automatic: Bool { choice == .automatic }
     var cloudChinese: Bool { choice == .language("zh-Hans") }
+
+    enum CloudIssue: String {
+        case limited, denied, network, untranslated, empty, missing
+
+        var message: String {
+            switch self {
+            case .limited: return "YouTube 暂时限制字幕请求，请稍后重试"
+            case .denied: return "YouTube 拒绝了该字幕请求"
+            case .network: return "云端字幕请求未完成"
+            case .untranslated: return "云端未返回可用的译文"
+            case .empty: return "YouTube 返回了空字幕"
+            case .missing: return "播放器未提供可用的字幕轨道"
+            }
+        }
+    }
+
+    var cloudIssue: CloudIssue?
     // Only a completed cloud failure may trigger an automatic fallback. An
     // interim source cue, a silent gap or an in-flight request is not a failure.
     var cloudFailed = false
@@ -173,6 +190,7 @@ final class EmbedCaptionSession {
         translationCode = ""
         choice = .off
         cloudFailed = false
+        cloudIssue = nil
     }
 }
 
@@ -196,8 +214,8 @@ extension EmbedCaptionPlayer {
         }
         guard !code.isEmpty else { return }
         // Chinese track discovery (1.5s), timed text (8s) and player verification
-        // (up to 12s, including the concurrent retry) must finish before this watchdog.
-        let timeout: Duration = code == "zh-Hans" ? .seconds(25) : .seconds(16)
+        // (up to 18s, including the concurrent retry) must finish before this watchdog.
+        let timeout: Duration = code == "zh-Hans" ? .seconds(32) : .seconds(16)
         captionSession.translationTask = Task { [weak self] in
             if self?.embedFrameInfo != nil {
                 try? await Task.sleep(for: timeout)
@@ -275,6 +293,8 @@ extension EmbedCaptionPlayer {
                 return
             }
             captionSession.translationTask?.cancel()
+            captionSession.cloudIssue = (json["issue"] as? String).flatMap(
+                EmbedCaptionSession.CloudIssue.init(rawValue:))
             if json["enabled"] as? Bool == true {
                 captionSession.cloudFailed = false
                 if let code = json["code"] as? String, Self.validLanguage(code) {
@@ -346,6 +366,7 @@ extension EmbedCaptionPlayer {
                 return
             }
             self.captionSession.cloudFailed = false
+            self.captionSession.cloudIssue = nil
             self.captionSession.liveOutput = ""
             self.captionSession.translatedCaptions.captionCues = cues
             self.captionSession.translationCode = applied
@@ -407,7 +428,7 @@ struct TOSCaptionMenu<Player: EmbedCaptionPlayer>: View {
                 if vm.captionSession.automatic { Text("云端翻译失败，已改用本机") }
                 Text(vm.captionSession.liveStatus)
             } else if vm.captionSession.cloudFailed {
-                Text("云端暂未返回译文")
+                Text(vm.captionSession.cloudIssue?.message ?? "云端暂未返回译文")
             }
             if vm.captionSession.cloudFailed {
                 Button("重试云端翻译") {

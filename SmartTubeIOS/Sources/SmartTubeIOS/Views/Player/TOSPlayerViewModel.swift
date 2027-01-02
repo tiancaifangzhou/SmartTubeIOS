@@ -233,6 +233,9 @@ final class TOSPlayerViewModel: NSObject {
     var hasReceivedTimeAdvanced = false
     /// Prevents loadEmbed from firing in instances SwiftUI creates-then-discards during init.
     private var hasStartedLoading = false
+    @ObservationIgnored private var startTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var isRetired = false
+    var isMuted = true
     /// Stored handle for the in-flight fetchSponsorSegments Task. Cancelled on full dismiss
     /// to prevent a late @Observable mutation after TOSPlayerView teardown.
     var sponsorTask: Task<Void, Never>?
@@ -261,8 +264,7 @@ final class TOSPlayerViewModel: NSObject {
     /// page loaded at `ShortsEmbedURL.appOrigin`. `webView.evaluateJavaScript(_:)`
     /// (no frame parameter) ALWAYS targets the wrapper's MAIN frame — Apple-documented
     /// behavior — so `document.querySelector('video')` run that way always finds
-    /// nothing (`{found: false, iframes: 1}`, confirmed empirically — see `eval`'s
-    /// diagnostic and the device-log evidence in `pause()`'s doc comment) and the
+    /// nothing (`{found: false, iframes: 1}` in device logs) and the
     /// `if (v) ...` guards silently no-op every command.
     ///
     /// `stateDetectionJS` succeeds where `eval` fails because it's injected with
@@ -431,7 +433,7 @@ final class TOSPlayerViewModel: NSObject {
     /// window-ready callback via startIfNeededWhenWindowReady. Kept as a
     /// public method for the existing call sites; the hasStartedLoading
     /// guard is no longer needed here because the window callback's
-    /// DispatchQueue.main.asyncAfter is the single, idempotent trigger
+    /// session-owned startup task is the single, idempotent trigger
     /// for the load.
     func startIfNeeded() {
         // Intentionally empty — see startIfNeededWhenWindowReady().
@@ -444,7 +446,7 @@ final class TOSPlayerViewModel: NSObject {
     /// loads only once.
     func startIfNeededWhenWindowReady() {
         tosLog.notice("[vm] startIfNeededWhenWindowReady called, hasStartedLoading=\(self.hasStartedLoading)")
-        guard !hasStartedLoading else { return }
+        guard !isRetired, !hasStartedLoading else { return }
         hasStartedLoading = true
         // Delay before loading the IFrame. The historical reason for any delay
         // here was the SwiftUI cover-present animation (UIKit .fullScreen modal)
@@ -459,24 +461,14 @@ final class TOSPlayerViewModel: NSObject {
         tosLog.notice(
             "[vm] startIfNeededWhenWindowReady — useInlinePresentation=\(useInlinePresentation) delaySeconds=\(delaySeconds)"
         )
-        // Using DispatchQueue.main.asyncAfter (not a Task @MainActor in)
-        // because Tasks get cancelled by the SwiftUI re-render cycle before
-        // the sleep completes — asyncAfter isn't subject to view-lifecycle
-        // cancellation.
-        DispatchQueue.main.asyncAfter(deadline: .now() + delaySeconds) { [weak self] in
-            guard let self else {
-                tosLog.notice("[vm] asyncAfter fired but self is nil — skipping")
-                return
-            }
-            tosLog.notice(
-                "[vm] asyncAfter fired, webView isNil=\(self.webView == nil), calling loadEmbed directly (no Task wrapper)"
-            )
-            Task { @MainActor in
-                await self.syncYouTubeCookiesIntoWKWebView()
-                tosLog.notice("[vm] cookies synced, calling loadEmbed")
-                self.loadEmbed(videoId: self.videoId, startTime: self.startTime)
-                tosLog.notice("[vm] loadEmbed returned")
-            }
+        // The session owns this task, so changing SwiftUI view identity does not
+        // cancel it. Replacing or closing the session explicitly cancels it.
+        startTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(delaySeconds)) } catch { return }
+            guard let self, !self.isRetired else { return }
+            await self.syncYouTubeCookiesIntoWKWebView()
+            guard !Task.isCancelled, !self.isRetired else { return }
+            self.loadEmbed(videoId: self.videoId, startTime: self.startTime)
         }
     }
 
@@ -515,57 +507,54 @@ final class TOSPlayerViewModel: NSObject {
     /// loop handles the DOM-level `video.muted` reset from inside the iframe.
     #if os(iOS)
     func handleForeground() {
-        Task { await webView.setAllMediaPlaybackSuspended(false) }
+        Task { [weak self] in
+            guard let self, !self.isRetired else { return }
+            await self.webView.setAllMediaPlaybackSuspended(false)
+        }
+    }
+
+    /// Terminal, unlike minimizing or pausing. A history checkpoint may retain
+    /// this model long after its view is gone, including during the next video.
+    func retire() {
+        guard !isRetired else { return }
+        isRetired = true
+        startTask?.cancel()
+        startTask = nil
+        onPlayNext = nil
+        onPlayPrevious = nil
+        setSleepTimer(minutes: nil)
+        undoAutoSkipDismissTask?.cancel()
+        cancel()
+        clearNowPlayingInfo()
+        saveProgress()
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        webView.stopLoading()
+        webView.removeFromSuperview()
+        // Destroy the outgoing iframe, including its autoplay and foreground handlers.
+        webView.loadHTMLString("", baseURL: nil)
+        pauseMedia()
     }
     #endif
 
     // MARK: - JS Commands (operating on YouTube embed page's <video> element)
 
     func play() {
-        eval(
-            "play",
-            "(function(){var v=document.querySelector('video');var ifr=document.querySelectorAll('iframe').length;if(v){v.play();}return {found: !!v, iframes: ifr, paused: v ? v.paused : null};})();"
-        )
+        eval("play", "window.__smartTubeSetPaused?.(false);")
     }
 
-    /// Stops playback — including audio — regardless of which frame the `<video>`
-    /// element actually lives in.
-    ///
-    /// ROOT CAUSE of "video can still be heard after pressing back" (the same defect
-    /// that made `play/seekTo/setPlaybackRate` silent no-ops — see `embedFrameInfo`'s
-    /// doc comment for the full story): `loadEmbed()` wraps the YouTube IFrame embed
-    /// in a cross-origin `<iframe id="yt" src="https://www.youtube.com/embed/...">`
-    /// inside a wrapper page loaded at `ShortsEmbedURL.appOrigin`. `webView
-    /// .evaluateJavaScript(_:)` with no frame parameter ALWAYS targets the wrapper's
-    /// MAIN frame (Apple-documented behavior) — but the `<video>` element lives
-    /// inside the iframe's own (different-origin) document, which the main frame's
-    /// `document.querySelector` cannot see. Before `embedFrameInfo` was wired up, the
-    /// eval-based "pause" below silently found nothing (`{found: false, iframes: 1}`
-    /// — empirically confirmed via device log) and the JS `if (v) v.pause()` guard
-    /// made it a no-op that "succeeded" with no error. `TOSPlayerView.onDisappear`'s
-    /// `vm.pause()` therefore never actually paused anything, and the embed kept
-    /// playing — and being heard — after the player UI was dismissed.
-    ///
-    /// Fix: `WKWebView.pauseAllMediaPlayback` is the OS-level API purpose-built for
-    /// exactly this — it suspends media playback in EVERY frame of the web view,
-    /// including cross-origin iframes, sidestepping the frame-targeting problem
-    /// entirely (no `document.querySelector` / `WKFrameInfo` needed). This is what
-    /// actually silences the audio on dismissal — kept even after `eval()` became
-    /// frame-aware, because it's strictly stronger (works even before "ready" fires
-    /// and `embedFrameInfo` is captured) and is the dedicated OS primitive for
-    /// "stop everything" scenarios like onDisappear. The `eval("pause", …)` call
-    /// below is now retained purely as ongoing diagnostic instrumentation — it will
-    /// also report `found: true` once `embedFrameInfo` is captured (frame-targeted
-    /// like every other command), confirming the fix from a second angle.
+    /// WebKit pauses every frame, even before the YouTube frame has reported
+    /// ready. Also tell the frame to suppress autoplay and foreground retries.
     func pause() {
+        guard !isRetired else { return }
+        saveProgress()
+        pauseMedia()
+        eval("pause", "window.__smartTubeSetPaused?.(true);")
+    }
+
+    private func pauseMedia() {
         let stateBefore = playerState
         let timeBefore = currentTime
-        let durationBefore = duration
-        Task {
-            guard !isIncognito, settings.historyState == .enabled, durationBefore > 0 else { return }
-            await self.ensureTrackingSession()
-            await self.tracker.checkpoint(position: timeBefore, duration: durationBefore)
-        }
         tosLog.notice(
             "[pause] requested — playerState=\(String(describing: stateBefore), privacy: .public) currentTime=\(timeBefore, format: .fixed(precision: 1))s"
         )
@@ -575,6 +564,7 @@ final class TOSPlayerViewModel: NSObject {
         // reference before pauseAllMediaPlayback() is even called, silently
         // reintroducing the exact bug this method exists to fix.
         Task {
+            if self.isRetired { await self.webView.setAllMediaPlaybackSuspended(true) }
             await self.webView.pauseAllMediaPlayback()
             tosLog.notice(
                 "[pause] pauseAllMediaPlayback completed (was playerState=\(String(describing: stateBefore), privacy: .public) currentTime=\(timeBefore, format: .fixed(precision: 1))s)"
@@ -589,13 +579,6 @@ final class TOSPlayerViewModel: NSObject {
                 nil, nil, true
             )
         }
-        // Diagnostic-only (kept for ongoing monitoring — see eval()'s comment): proves
-        // empirically, on every pause() call, that the main-frame query keeps finding
-        // nothing. Harmless no-op against the wrapper page's empty `document.querySelector`.
-        eval(
-            "pause",
-            "(function(){var v=document.querySelector('video');var ifr=document.querySelectorAll('iframe').length;if(v){v.pause();}return {found: !!v, iframes: ifr, paused: v ? v.paused : null};})();"
-        )
     }
 
     func seekTo(_ seconds: Double) {
@@ -646,6 +629,7 @@ final class TOSPlayerViewModel: NSObject {
     // session's investigation. Logged at .notice (not .debug) so it survives
     // xcresulttool diagnostic export.
     func eval(_ label: String, _ js: String) {
+        guard !isRetired else { return }
         webView.evaluateJavaScript(js, in: embedFrameInfo, in: .page) { result in
             switch result {
             case .success(let value):
@@ -829,7 +813,6 @@ final class TOSPlayerViewModel: NSObject {
             } catch(e) {}
 
             var _prevState = -2;
-            var _playAttempts = 0;
             var _autoUnmuted = false;
             var _pausedCandidate = false;
             var _prevMuted = null;
@@ -843,6 +826,38 @@ final class TOSPlayerViewModel: NSObject {
             // re-initialising after setAllMediaPlaybackSuspended(false), but short enough
             // that we don't fight a user-intentional mute forever.
             var _bgRemutePollRetries = 0;
+            var _pausedByApp = false;
+            var _mutedByUser = false;
+            var _started = false;
+            window.__smartTubeSetPaused = function(paused) {
+                _pausedByApp = paused;
+                var v = document.querySelector('video');
+                if (!v) return;
+                if (paused) v.pause();
+                else {
+                    window.__smartTubeAllowPlay?.(v);
+                    v.play()?.catch(function() {});
+                }
+            };
+            function mayAutoplay(video) {
+                return !document.hidden && !video.ended && !_pausedByApp &&
+                    !window.__smartTubeManuallyPaused?.(video);
+            }
+            window.__smartTubeResumeIfAllowed = function() {
+                var v = document.querySelector('video');
+                if (v && v.paused && mayAutoplay(v)) v.play()?.catch(function() {});
+            };
+            window.__smartTubeToggleMute = function() {
+                var v = document.querySelector('video');
+                if (!v) return;
+                _mutedByUser = !v.muted;
+                _bgRemutePollRetries = 0;
+                _wasHidden = false;
+                var player = document.getElementById('movie_player');
+                try { if (_mutedByUser) player?.mute?.(); else player?.unMute?.(); } catch {}
+                v.muted = _mutedByUser;
+                postMsg({type:'muteChange', muted:v.muted, t:v.currentTime});
+            };
 
             function postMsg(obj) {
                 try {
@@ -873,18 +888,7 @@ final class TOSPlayerViewModel: NSObject {
                     postMsg({type: 'pageHidden'});
                 } else {
                     postMsg({type: 'pageVisible', wasHidden: _wasHidden});
-                    // Page just became visible — reset the play-attempt counter so the
-                    // poll loop's uncapped play() retries have a fresh budget. The cap
-                    // was already removed (the test simulator's cover-present animation
-                    // routinely takes >5s to finish), but resetting the counter here
-                    // also ensures we don't keep trying to play forever after the page
-                    // stabilised in a paused state.
-                    _playAttempts = 0;
-                    var v = document.querySelector('video');
-                    if (v && v.paused && !window.__smartTubeManuallyPaused?.(v)) {
-                        var p = v.play();
-                        if (p && p['catch']) { p['catch'](function() {}); }
-                    }
+                    window.__smartTubeResumeIfAllowed();
                 }
             }, false);
 
@@ -926,6 +930,7 @@ final class TOSPlayerViewModel: NSObject {
             function pollVideo() {
                 var video = document.querySelector('video');
                 if (!video) return;
+                window.__smartTubeEnforcePause?.(video);
 
                 // video.paused can flicker true→false within a single poll interval right
                 // after a resume (confirmed via live device log on the Shorts copy of this
@@ -960,15 +965,13 @@ final class TOSPlayerViewModel: NSObject {
                              readyState: video.readyState, buffered: video.buffered.length});
                 }
 
-                // Kick off playback if YouTube's own autoplay didn't fire (common in WKWebView).
-                // Retry every poll, no cap — when the WKWebView finally becomes visible
-                // (cover-present animation completes, app returns from background, etc.)
-                // the next play() will succeed. The 20-poll cap that used to be here was
-                // removed because the test simulator's cover-present animation can take
-                // >5s on the first run, leaving the page hidden long enough to exhaust
-                // the old cap and leave the video stuck at t=0 indefinitely.
-                if (video.paused && !window.__smartTubeManuallyPaused?.(video) && t === 0) {
-                    _playAttempts++;
+                // Restoring history may seek before the first play. Never depend on
+                // t === 0, and stop retrying once playback actually starts.
+                if (!video.paused && !video.seeking && video.readyState >= 3 && t > 0) {
+                    _started = true;
+                    _pausedByApp = false;
+                }
+                if (!_started && video.paused && !video.seeking && mayAutoplay(video)) {
                     video.muted = true;
                     var p = video.play();
                     if (p && p['catch']) { p['catch'](function() {}); }
@@ -988,7 +991,7 @@ final class TOSPlayerViewModel: NSObject {
                 // mute=1 URL param) and periodically re-applies it onto video.muted,
                 // undoing a DOM-only override ~250ms later. unMute() updates that
                 // internal flag directly.
-                if (!_autoUnmuted && !video.paused && t > 0.1) {
+                if (!_autoUnmuted && !_mutedByUser && !video.paused && t > 0.1) {
                     _autoUnmuted = true;
                     video.muted = false;
                     var ytPlayer = document.getElementById('movie_player');
@@ -1001,7 +1004,7 @@ final class TOSPlayerViewModel: NSObject {
                 // Start the retry cycle to fight it from inside the iframe (correct frame,
                 // always has access to movie_player) rather than from a Swift eval.
                 if (_prevMuted !== null && video.muted !== _prevMuted) {
-                    if (video.muted && _autoUnmuted && _wasHidden) {
+                    if (video.muted && !_mutedByUser && _autoUnmuted && _wasHidden) {
                         // iOS re-muted after background — arm the retry loop.
                         _wasHidden = false;
                         _bgRemutePollRetries = 12;
@@ -1025,7 +1028,7 @@ final class TOSPlayerViewModel: NSObject {
                     postMsg({type: 'pollUnmuted', t: t, retriesLeft: _bgRemutePollRetries, muted: video.muted});
                 }
 
-                postMsg({type: 'tick', t: t, state: s, duration: video.duration || 0});
+                postMsg({type: 'tick', t: t, state: s, duration: video.duration || 0, muted: video.muted});
 
                 if (s !== _prevState) {
                     _prevState = s;

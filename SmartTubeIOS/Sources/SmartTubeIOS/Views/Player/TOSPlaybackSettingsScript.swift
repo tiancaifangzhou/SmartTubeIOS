@@ -1,13 +1,24 @@
 #if os(iOS)
-/// Runs in the regular iPad player frame. Leave the CC button and the rest of
-/// the player controls alone. Visibility preserves the gear's space in the row.
+/// iPad supplies its own top controls. Keep actual caption rendering intact.
 enum TOSPlaybackSettingsScript {
     static let source = #"""
         (() => {
             if (location.origin !== 'https://www.youtube.com' || !location.pathname.startsWith('/embed/')) return;
             const style = document.createElement('style');
             style.textContent = [
-                '.ytp-settings-button',
+                '.ytp-settings-button', '.ytp-subtitles-button', '.ytp-mute-button',
+                '#player-control-overlay .player-mute-button',
+                '#player-control-overlay .player-volume-button',
+                '#player-control-overlay .player-subtitles-button',
+                '#player-control-overlay .player-captions-button',
+                '#player-control-overlay .player-cc-button',
+                '#player-control-overlay .player-mute-icon',
+                '#player-control-overlay .player-captions-icon',
+                ...['Mute','Unmute','Volume','Captions','Subtitles','Closed captions','CC',
+                    '静音','取消静音','解除静音','音量','字幕','开启字幕','关闭字幕','靜音','取消靜音','開啟字幕','關閉字幕']
+                    .flatMap(label => ['#player-control-overlay', '#movie_player', 'ytm-player-control-overlay-renderer']
+                        .flatMap(root => ['button','[role="button"]','ytm-button-renderer']
+                            .map(tag => root + ' ' + tag + '[aria-label^="' + label + '" i]'))),
                 '#player-control-overlay .player-settings-icon',
                 '#player-control-overlay .player-settings-button',
                 ...['设置','設定','Settings','播放器设置','播放设置','Player settings'].flatMap(label =>

@@ -149,6 +149,7 @@ enum ShortsEmbedJS {
             function pollVideo() {
                 var video = document.querySelector('video');
                 if (!video) return;
+                window.__smartTubeEnforcePause?.(video);
                 _pollCount++;
 
                 // DIAG: every 2s, report the raw <video> element state the browser

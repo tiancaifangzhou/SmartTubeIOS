@@ -79,6 +79,11 @@ enum TOSCaptionScript {
             }, true);
 
             let currentRequest = null;
+            // Only a short error category crosses the bridge, never a caption URL.
+            let cloudIssue = '';
+            function noteIssue(request, issue) {
+                if (request === currentRequest && cloudIssue !== 'limited') cloudIssue = issue;
+            }
             let liveTimer = null;
             let lastStyle;
             const captionNodes = () => {
@@ -155,12 +160,17 @@ enum TOSCaptionScript {
                 return base;
             }
             window.__smartTubeOriginal = request => { activateOriginal(request); };
-            function startLive(request, preferred) {
+            function startLive(request, preferred, onSource) {
                 const base = activateOriginal(request, preferred);
                 let previous = null;
                 liveTimer = setInterval(() => {
                     if (request !== currentRequest) return;
                     const line = readLine(true).replace(/\s+/g, ' ').trim().slice(0, 1000);
+                    if (line && onSource && !document.querySelector('video')?.paused) {
+                        const retry = onSource;
+                        onSource = null;
+                        retry();
+                    }
                     if (line === previous) return;
                     previous = line;
                     let source = active().languageCode || base?.languageCode || '';
@@ -176,7 +186,8 @@ enum TOSCaptionScript {
                 // Some players remember the last language even while CC is disabled.
                 if (typeof player()?.isSubtitlesOn === 'function' && !player().isSubtitlesOn()) return false;
                 const track = active();
-                return (track.translationLanguage?.languageCode || track.languageCode) === code;
+                const target = track.translationLanguage;
+                return (typeof target === 'string' ? target : target?.languageCode || track.languageCode) === code;
             };
             function setTrack(track) {
                 try { player()?.setOption('captions', 'track', track); } catch {}
@@ -206,19 +217,26 @@ enum TOSCaptionScript {
                 const target = languages().find(t => t.languageCode === code) || {languageCode: code};
                 const apply = () => setTrack({...source, translationLanguage: target});
                 const verified = () => matches(code) && hasHan(readLine());
-                const pollMs = 250, retryMs = 3000, playingMs = 8000, limitMs = 12000;
-                let played = 0, retry, recovered;
+                const pollMs = 250, retryMs = 3000, playingMs = 8000, limitMs = 18000;
+                let played = 0, stalled = 0, retry, recovered;
                 apply();
                 for (let elapsed = pollMs; elapsed <= limitMs && played < playingMs; elapsed += pollMs) {
                     await wait(pollMs);
                     if (request !== currentRequest) return;
-                    if (verified()) return {enabled: true};
+                    const selected = matches(code);
+                    const line = selected ? readLine() : '';
+                    if (hasHan(line)) return {enabled: true};
                     if (recovered) return {vtt: recovered};
                     const video = document.querySelector('video');
-                    if (video && !video.paused && !video.seeking && video.readyState >= 3) played += pollMs;
+                    // A selected track can be silent throughout an intro or after
+                    // seeking. Count time with visible source cues, not silence.
+                    if (video && !video.paused && !video.seeking && video.readyState >= 3) {
+                        stalled = 0;
+                        if (!selected || line) played += pollMs;
+                    } else if ((stalled += pollMs) >= 12000) break;
                     if (elapsed === retryMs) {
                         // Do not restart an accepted track during a silent gap.
-                        if (!matches(code)) apply();
+                        if (!selected) apply();
                         retry = translatedText(code, request, source, true).then(text => { recovered = text; });
                     }
                 }
@@ -230,6 +248,7 @@ enum TOSCaptionScript {
             }
             async function select(code, request, automatic) {
                 cancelLive();
+                cloudIssue = '';
                 if (!code && request === currentRequest) measureCaptions();
                 currentRequest = request;
                 if (!code) {
@@ -246,6 +265,7 @@ enum TOSCaptionScript {
                 const report = data => {
                     if (request !== currentRequest) return;
                     if (data.vtt) measureCaptions();
+                    if (!data.vtt && !data.enabled && !data.sourceOnly && cloudIssue) data.issue = cloudIssue;
                     send({type: 'captionResult', request, code, ...data});
                 };
                 // Let YouTube handle the original click first. Do not override a working choice.
@@ -265,10 +285,14 @@ enum TOSCaptionScript {
                     const raw = renderer().captionTracks || [];
                     // Some mobile players expose neither API even with CC playing.
                     if (isChinese(code) && !tracks.length && !raw.length) {
-                        const recent = playerCaptionURLs()[0];
+                        const recent = playerCaptionURLs()[0] || playerCaptionURLs(code)[0];
                         if (recent) {
                             tracks.push({languageCode: recent.searchParams.get('lang'),
                                 kind: recent.searchParams.get('kind') || ''});
+                        } else {
+                            const base = {...active()};
+                            delete base.translationLanguage;
+                            if (valid(base.languageCode)) tracks.push(base);
                         }
                     }
                     chinese = automatic && chineseTrack([...tracks, ...raw]);
@@ -293,7 +317,20 @@ enum TOSCaptionScript {
                             cancelLive();
                             const result = await verifyCloud(code, request, source);
                             if (!result || request !== currentRequest) return;
-                            if (!result.enabled) startLive(request, source);
+                            if (!result.enabled) {
+                                // Late track URLs can appear only after speech resumes.
+                                // For explicit cloud mode, allow one bounded retry with
+                                // the original still visible. Never poll per sentence.
+                                const retry = !automatic && result.cloudFailed && cloudIssue !== 'limited' ? async () => {
+                                    await wait(2000);
+                                    if (currentRequest !== request) return;
+                                    try {
+                                        const late = await translatedText(code, request, source, true);
+                                        if (late) report({vtt: late});
+                                    } catch { /* Keep the original available. */ }
+                                } : null;
+                                startLive(request, source, retry);
+                            }
                             report(result);
                             return;
                         }
@@ -332,7 +369,7 @@ enum TOSCaptionScript {
                 const vtt = await translatedText(code, request, source);
                 report(vtt ? {vtt} : {});
             }
-            function playerCaptionURLs() {
+            function playerCaptionURLs(target = '') {
                 const urls = [];
                 const entries = globalThis.performance?.getEntriesByType?.('resource') || [];
                 for (const entry of entries.reverse()) {
@@ -342,12 +379,12 @@ enum TOSCaptionScript {
                     if (url.origin !== location.origin || url.pathname !== '/api/timedtext') continue;
                     const params = url.searchParams;
                     if (params.get('v') !== location.pathname.split('/')[2] ||
-                        !valid(params.get('lang')) || params.has('tlang')) continue;
+                        !valid(params.get('lang')) || (params.get('tlang') || '') !== target) continue;
                     urls.push(url);
                 }
                 return urls;
             }
-            function captionURL(raw, track, code) {
+            function captionURL(raw, track, code, format = 'vtt') {
                 if (!raw) return;
                 let url;
                 try { url = new URL(raw, location.href); } catch { return; }
@@ -357,41 +394,96 @@ enum TOSCaptionScript {
                 if (params.has('v') && params.get('v') !== id) return;
                 // Keep the exact encoding of the other signed parameters.
                 const query = url.search.slice(1).split('&').filter(x => !/^(fmt|tlang)=/.test(x));
-                query.push('fmt=vtt');
+                query.push('fmt=' + format);
                 if (track.languageCode !== code) query.push('tlang=' + encodeURIComponent(code));
                 url.search = query.join('&');
                 return url;
             }
+            // YouTube also serves timed text as JSON3. Forward plain cues only,
+            // using the existing WebVTT handoff and its playback-time alignment.
+            function cueFile(body, code) {
+                const acceptable = line => !isChinese(code) || hasHan(line);
+                if (!body.trimStart().startsWith('{') && body.includes('-->')) {
+                    return acceptable(body) ? body : null;
+                }
+                if (!body.trimStart().startsWith('{')) return null;
+                const events = JSON.parse(body).events;
+                if (!Array.isArray(events)) return null;
+                const stamp = ms => {
+                    const pad = (n, width = 2) => String(Math.floor(n)).padStart(width, '0');
+                    return pad(ms / 3600000) + ':' + pad(ms / 60000 % 60) + ':' +
+                        pad(ms / 1000 % 60) + '.' + pad(ms % 1000, 3);
+                };
+                const cues = [];
+                for (const event of events) {
+                    const start = event?.tStartMs, duration = event?.dDurationMs;
+                    if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(duration) ||
+                        duration <= 0 || !Array.isArray(event.segs)) continue;
+                    const line = event.segs.map(s => typeof s?.utf8 === 'string' ? s.utf8 : '')
+                        .join('').replace(/\s+/g, ' ').trim();
+                    if (line) cues.push(stamp(start) + ' --> ' + stamp(start + duration) + '\n' + line);
+                }
+                const text = cues.join('\n\n');
+                return text && acceptable(text) ? 'WEBVTT\n\n' + text : null;
+            }
             async function translatedText(code, request, source, retry = false) {
-                const tracks = [...(renderer().captionTracks || []), ...trackList()];
-                const track = source || pick(tracks, code);
-                if (!track) return null;
-                const raw = tracks.find(t => t.baseUrl && t.languageCode === track.languageCode && isASR(t) === isASR(track) &&
-                    (!t.vssId || !track.vssId || t.vssId === track.vssId));
+                if (cloudIssue === 'limited' || request !== currentRequest) return null;
+                const tracks = () => [...(renderer().captionTracks || []), ...trackList()];
+                const track = source || pick(tracks(), code);
+                if (!track) {
+                    noteIssue(request, 'missing');
+                    return null;
+                }
                 const attempted = new Set();
-                // The player may have loaded a fresher caption URL than the one in
-                // the initial metadata. Only reuse that video's same-origin track
-                // inside this frame. Neither URLs nor session data go to Swift.
                 const signal = AbortSignal.timeout(8000);
                 for (let pass = 0; pass < 2; pass++) {
                     if (pass) await wait(750);
                     if (request !== currentRequest || signal.aborted) return null;
-                    const asr = isASR(track);
-                    const latest = playerCaptionURLs().find(url =>
-                        url.searchParams.get('lang') === track.languageCode &&
-                        (url.searchParams.get('kind') === 'asr') === asr);
-                    const candidates = [captionURL(latest?.href, track, code),
-                        captionURL(raw?.baseUrl || track.baseUrl, track, code)];
+                    const list = tracks();
+                    const raw = list.find(t => t.baseUrl && t.languageCode === track.languageCode &&
+                        isASR(t) === isASR(track) && (!t.vssId || !track.vssId || t.vssId === track.vssId));
+                    const sameTrack = url => url.searchParams.get('lang') === track.languageCode &&
+                        (url.searchParams.get('kind') === 'asr') === isASR(track);
+                    const latest = playerCaptionURLs().find(sameTrack);
+                    // Preserve the player's actual same-video translation request,
+                    // including the target and signed query, when one is available.
+                    const translated = track.languageCode !== code && playerCaptionURLs(code).find(sameTrack);
+                    const candidates = [];
+                    if (translated) {
+                        const format = translated.searchParams.get('fmt');
+                        candidates.push(['vtt','json3'].includes(format) ? translated :
+                            captionURL(translated.href, track, code));
+                    }
+                    const base = raw?.baseUrl || track.baseUrl;
+                    candidates.push(captionURL(latest?.href, track, code), captionURL(base, track, code));
+                    if (retry && code === 'zh-Hans' && track.languageCode !== code) {
+                        candidates.push(captionURL(latest?.href || base, track, code, 'json3'));
+                        // Some videos have both a manual and an ASR source; one
+                        // track may return empty translations while another works.
+                        const alternate = list.find(t => t.baseUrl && t.isTranslatable === true &&
+                            !t.translationLanguage && !isChinese(t.languageCode) &&
+                            (t.languageCode !== track.languageCode || isASR(t) !== isASR(track)));
+                        if (alternate) candidates.push(captionURL(alternate.baseUrl, alternate, code));
+                    }
                     for (const url of candidates) {
                         if (!url || attempted.has(url.href)) continue;
-                        if (request !== currentRequest || signal.aborted) return null;
+                        if (request !== currentRequest || signal.aborted || attempted.size >= 5) return null;
                         attempted.add(url.href);
                         try {
                             const response = await fetch(url, {signal, cache: retry ? 'no-cache' : 'default'});
-                            if (!response.ok) continue;
-                            const vtt = await response.text();
-                            if (vtt.includes('-->') && (!isChinese(code) || hasHan(vtt))) return vtt;
-                        } catch { /* Try the other same-origin caption source. */ }
+                            if (response.status === 429) {
+                                noteIssue(request, 'limited');
+                                return null;
+                            }
+                            if (!response.ok) {
+                                noteIssue(request, response.status === 403 ? 'denied' : 'network');
+                                continue;
+                            }
+                            const body = await response.text();
+                            const vtt = cueFile(body, code);
+                            if (vtt) return vtt;
+                            noteIssue(request, body.trim() ? 'untranslated' : 'empty');
+                        } catch { noteIssue(request, 'network'); }
                     }
                 }
                 return null;

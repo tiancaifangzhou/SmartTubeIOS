@@ -33,6 +33,8 @@ function fixture(options = {}) {
     root.seekTo = t => seeks.push(t);
     root.showControls = () => {}; root.hideControls = () => {};
     button.closest = s => s.includes('button') ? button : null;
+    const settingsButton = node();
+    settingsButton.closest = s => s.includes('[role=button]') ? settingsButton : null;
     mobile.closest = s => s === '#player-control-overlay' ? mobile : null;
     const addVideo = () => {
         const video = Object.assign(node(), {
@@ -73,8 +75,9 @@ function fixture(options = {}) {
         if (!e.stopped) document.fire(type,e);
         return e;
     }
-    return {ctx,video,addVideo,root,window,document,messages,seeks,advance,button,mobile,emit,
+    return {ctx,settingsButton,video,addVideo,root,window,document,messages,seeks,advance,button,mobile,emit,
         retarget(el) {target=el;},
+        point(px,py,el=video) { x=px; y=py; target=el; },
         start(px=450,py=300,el=video){ x=px; y=py; target=el; return emit('touchstart'); },
         move(px,py=300) {x=px; y=py; return emit('touchmove');},
         end() {return emit('touchend',0);},
@@ -142,14 +145,87 @@ test('hold for 550 ms boosts and release restores the previous fractional speed'
     e.advance(1); assert.equal(e.video.playbackRate,2);
     e.move(464); e.end(); assert.equal(e.video.playbackRate,1.25);
 });
-test('hold-drag selects persistent rates in quarter steps without seeking', () => {
+test('horizontal hold selects a temporary rate in quarter steps and restores it on release', () => {
     for (const [x,expected] of [[500,2.25],[400,1.75],[0,0.25],[900,4]]) {
         const e=fixture();
-        e.start(); e.advance(550); e.move(x); e.end();
+        e.start(); e.advance(550); e.move(x);
         assert.equal(e.video.playbackRate,expected);
+        assert.match(e.toast,/上滑固定/);
+        e.end();
+        assert.equal(e.video.playbackRate,1.25);
         assert.deepEqual(e.seeks,[]);
-        e.video.fire('ratechange');
-        assert.equal(e.messages.at(-1).rate,expected);
+    }
+});
+test('upward stroke locks the last selected rate, including a direct 2x hold and sideways drift', () => {
+    for (const shortsPlayer of [true,false]) {
+        for (const [x,expected] of [[450,2],[500,2.25],[350,1.5],[0,0.25],[900,4]]) {
+            const e=fixture({shortsPlayer});
+            e.start(); e.advance(550);
+            if (x!==450) e.move(x);
+            const drift = x>450 ? -1 : 1;
+            assert.ok(e.move(x+8*drift,275).stopped);
+            assert.ok(e.move(x+34*drift,225).stopped);
+            assert.ok(e.move(x+60*drift,200).stopped);
+            assert.equal(e.video.playbackRate,expected);
+            e.end();
+            assert.match(e.toast,/已固定/);
+            assert.equal(e.video.playbackRate,expected);
+            assert.deepEqual(e.seeks,[]);
+            e.video.fire('ratechange');
+            assert.equal(e.messages.at(-1).rate,expected);
+            e.start(); e.advance(550); e.move(600); e.end();
+            assert.equal(e.video.playbackRate,expected);
+        }
+    }
+});
+test('hold then swipe up works across all three zones without changing volume, brightness or navigating', () => {
+    for (const x of [120,450,780]) {
+        const e=fixture({shortsPlayer:true});
+        e.point(x,300); e.emit('pointerdown');
+        e.start(x); e.advance(550);
+        e.point(x,230);
+        assert.ok(e.emit('pointermove').stopped);
+        assert.ok(e.move(x,230).stopped);
+        e.emit('pointerup'); e.end();
+        assert.equal(e.video.playbackRate,2);
+        assert.equal(e.video.volume,0.5);
+        assert.ok(!e.video.style.filter);
+        assert.deepEqual(e.seeks,[]);
+    }
+});
+test('the speed hint stays visible through a long hold and clears on release or cancellation', () => {
+    for (const lock of [false,true]) {
+        const e=fixture();
+        e.start(); e.advance(550); e.move(500);
+        const visible = () => e.document.body.children.at(-1).classList.contains('ytg-show');
+        e.advance(3000);
+        assert.ok(visible());
+        assert.match(e.toast,/2.25× 临时/);
+        if (lock) {
+            e.move(500,200); e.advance(3000);
+            assert.ok(visible());
+            assert.match(e.toast,/松手固定 2.25×/);
+            e.emit('touchcancel',0);
+        } else e.end();
+        assert.ok(!visible());
+        assert.equal(e.video.playbackRate,1.25);
+    }
+});
+test('fast upward release locks the selected speed even without an intermediate touchmove', () => {
+    const e=fixture();
+    e.start(); e.advance(550); e.move(600);
+    assert.equal(e.video.playbackRate,2.75);
+    e.point(607,215); e.end();
+    assert.equal(e.video.playbackRate,2.75);
+    assert.match(e.toast,/已固定 2.75/);
+});
+test('a small upward drift or returning to the selection row does not commit the rate', () => {
+    for (const height of [24,90]) {
+        const e=fixture();
+        e.start(); e.advance(550); e.move(550,310); e.move(550,310-height);
+        if(height===90) e.move(550,310);
+        e.end();
+        assert.equal(e.video.playbackRate,1.25);
     }
 });
 test('cancellation restores speed on second finger, app suspension, source change or system interruption', () => {
@@ -157,7 +233,7 @@ test('cancellation restores speed on second finger, app suspension, source chang
         e=>e.window.__smartTubeCancelGestures(), e=>e.video.fire('emptied'),
         e=>{e.document.hidden=true; e.document.fire('visibilitychange');}]) {
         const e=fixture();
-        e.start(); e.advance(550); e.move(700); cancel(e); e.end();
+        e.start(); e.advance(550); e.move(700); e.move(700,200); cancel(e); e.end();
         assert.equal(e.video.playbackRate,1.25);
     }
 });
@@ -333,13 +409,7 @@ test('double tap pauses the YouTube player and rejects a delayed restart, but al
 test('real embed polling respects a manual pause at zero and when the page becomes visible', () => {
     for (const shortsPlayer of [true,false]) {
         const e = fixture({shortsPlayer});
-        const file = shortsPlayer ? 'ShortsEmbedJS' : 'TOSPlayerViewModel';
-        const poll = read('Views/Player/' + file + '.swift')
-            .split('let stateDetectionJS: String = """')[1].split('"""')[0].replaceAll('\\\\','\\');
-        e.ctx.MutationObserver = class {observe(){}};
-        e.document.querySelector = () => e.video;
-        Object.assign(e.video,{buffered:[],currentTime:0,paused:true});
-        runInNewContext(poll, e.ctx);
+        usePlayerPoll(e, shortsPlayer);
         e.window.tick();
         assert.equal(e.video.paused,false);
         e.tap(); e.tap();
@@ -360,18 +430,26 @@ test('real embed polling respects a manual pause at zero and when the page becom
     }
 });
 
-const keyboardSource = read('Views/Player/PlayerKeyboard.swift').split('#"""')[1].split('"""#')[0];
-function keyboardFrame() {
+const wrapperOrigin = read('../SmartTubeIOSCore/ShortsEmbedURL.swift').match(/appOrigin = URL\(string: "([^"]+)"/)[1];
+const keyboardSource = read('Views/Player/PlayerKeyboard.swift').split('#"""')[1].split('"""#')[0]
+    .replace(String.raw`\#(ShortsEmbedURL.appOrigin.absoluteString)`, wrapperOrigin);
+function keyboardFrame(wrapper=false) {
     const messages = [], handlers = {};
     const document = {addEventListener: (type, fn) => handlers[type] = fn};
     const window = {...document, webkit:{messageHandlers:{playerKeyboard:{
         postMessage: msg => messages.push({...msg})
     }}}};
-    runInNewContext(keyboardSource,{window,document,location:new URL('https://www.youtube.com/embed/example')});
+    if (wrapper) {
+        window.top=window;
+        document.embed={src:'https://www.youtube.com/embed/example?autoplay=1'};
+        document.getElementById = id => id==='yt' ? document.embed : null;
+    }
+    runInNewContext(keyboardSource,{window,document,URL,
+        location:new URL(wrapper ? wrapperOrigin : 'https://www.youtube.com/embed/example')});
     return {messages, document, emit(type, code, extra={}) {
         const event = {code, type, isTrusted:true, preventDefault(){this.prevented=true;},
             stopImmediatePropagation(){this.stopped=true;}, ...extra};
-        handlers[type](event);
+        handlers[type]?.(event);
         return event;
     }};
 }
@@ -408,8 +486,346 @@ test('a synthetic touch click redirected to the newly visible play button stays 
     e.tap(); e.tap();
     e.retarget(e.button);
     assert.ok(e.emit('click',0).stopped);
-    assert.ok(!e.tap(450,300,e.button).stopped);
     assert.ok(e.window.__smartTubeManuallyPaused(e.video));
+    assert.ok(!e.tap(450,300,e.button).stopped);
     e.video.play(); e.video.fire('play');
     assert.equal(e.window.__smartTubeManuallyPaused(e.video),false);
+});
+
+function usePlayerPoll(e, shortsPlayer=false, time=0) {
+        const file = shortsPlayer ? 'ShortsEmbedJS' : 'TOSPlayerViewModel';
+        const poll = read('Views/Player/' + file + '.swift')
+            .split('let stateDetectionJS: String = """')[1].split('"""')[0].replaceAll('\\\\','\\');
+        e.ctx.MutationObserver = class {observe(){}};
+        e.document.querySelector = () => e.video;
+        Object.assign(e.video,{buffered:[],currentTime:time,paused:true});
+        runInNewContext(poll, e.ctx);
+}
+
+test('pause intent survives delayed YouTube play, seek, visibility changes and mini-player recovery', () => {
+    for (const shortsPlayer of [false,true]) {
+        const e=fixture({shortsPlayer});
+        usePlayerPoll(e,shortsPlayer);
+        e.window.tick();
+        e.video.currentTime=2588;
+        e.window.tick();
+        e.tap(); e.tap();
+        assert.equal(e.video.paused,true);
+        for (const delay of [900,5000,60000]) {
+            e.advance(delay);
+            e.video.play(); e.video.fire('playing');
+            assert.equal(e.video.paused,true);
+            e.video.play(); e.window.tick();
+            assert.equal(e.video.paused,true);
+        }
+        e.tap(450,100,e.settingsButton);
+        e.window.__smartTubeKeyboard('seek',10);
+        e.video.play(); e.video.fire('play');
+        e.window.__smartTubeResumeIfAllowed?.();
+        e.document.hidden=true; e.document.fire('visibilitychange');
+        e.document.hidden=false; e.document.fire('visibilitychange');
+        assert.equal(e.video.paused,true);
+        e.window.__smartTubeKeyboard('toggle');
+        e.video.fire('playing');
+        assert.equal(e.video.paused,false);
+        e.tap(); e.tap();
+        e.window.__smartTubeSetPaused?.(false);
+        if (!shortsPlayer) assert.equal(e.video.paused,false);
+    }
+});
+
+test('double tap uses playback state at the first touch even if YouTube pauses on its own', () => {
+    for (const buttonAppears of [false,true]) {
+        const e=fixture();
+        e.root.appendChild(e.button);
+        e.root.pauseVideo = () => {}; // player acknowledges but ignores pause
+        e.tap();
+        e.video.pause();
+        e.tap(450,300,buttonAppears ? e.button : e.video);
+        assert.equal(e.video.paused,true);
+        e.advance(2000);
+        e.video.play(); e.video.fire('play');
+        assert.equal(e.video.paused,true);
+        e.tap(450,300,e.button);
+        e.video.play(); e.video.fire('play');
+        assert.equal(e.video.paused,false);
+    }
+});
+
+test('startup retries restored progress without restarting an already played, paused video', () => {
+    const e=fixture();
+    usePlayerPoll(e,false,2588);
+    e.document.hidden=true;
+    e.window.tick();
+    assert.equal(e.video.paused,true);
+    e.document.hidden=false;
+    e.video.seeking=true;
+    e.window.tick();
+    assert.equal(e.video.paused,true);
+    e.video.seeking=false;
+    e.window.tick();
+    assert.equal(e.video.paused,false);
+    e.window.tick();
+    e.video.pause();
+    e.window.tick();
+    assert.equal(e.video.paused,true);
+});
+
+test('app pause blocks startup, and an explicit play permits it again', () => {
+    const e=fixture();
+    usePlayerPoll(e,false,2588);
+    e.window.__smartTubeSetPaused(true);
+    e.window.tick();
+    e.window.__smartTubeResumeIfAllowed();
+    assert.equal(e.video.paused,true);
+    e.window.__smartTubeSetPaused(false);
+    assert.equal(e.video.paused,false);
+});
+
+test('the iPad mute button synchronizes the player and media element, including startup and foreground', () => {
+    const e=fixture();
+    usePlayerPoll(e,false,2588);
+    const calls=[];
+    e.root.mute=()=>calls.push('mute');
+    e.root.unMute=()=>calls.push('unmute');
+    e.video.play();
+    e.window.__smartTubeToggleMute();
+    e.window.tick();
+    e.document.hidden=true; e.document.fire('visibilitychange');
+    e.document.hidden=false; e.document.fire('visibilitychange');
+    e.window.tick();
+    assert.equal(e.video.muted,true);
+    assert.deepEqual(calls,['mute']);
+    e.window.__smartTubeToggleMute();
+    assert.equal(e.video.muted,false);
+    assert.equal(e.messages.at(-1).muted,false);
+    assert.equal(calls.at(-1),'unmute');
+});
+
+test('a page toggling on pointerdown before touchstart cannot reverse a double tap', () => {
+    for (const paused of [false, true]) {
+        const e = fixture();
+        e.video.paused = paused;
+        e.retarget(e.video);
+        e.emit('pointerdown');
+        e.video.paused = !paused;
+        e.tap();
+        e.tap();
+        assert.equal(e.video.paused, !paused);
+        assert.equal(e.window.__smartTubeManuallyPaused(e.video), !paused);
+    }
+});
+
+test('two taps on an already visible central playback button toggle only once', () => {
+    for (const paused of [false, true]) {
+        const e = fixture();
+        e.root.appendChild(e.button);
+        e.video.paused = paused;
+        assert.ok(!e.tap(450,300,e.button).stopped);
+        e.video.paused = !paused; // YouTube handled the first real button click.
+        assert.ok(e.tap(450,300,e.button).stopped);
+        assert.equal(e.video.paused,!paused);
+        assert.equal(e.window.__smartTubeManuallyPaused(e.video),!paused);
+    }
+});
+
+test('dragging the playhead preserves a pause, and a second video remains independent', () => {
+    for (const shortsPlayer of [false,true]) {
+        const e = fixture({shortsPlayer});
+        e.tap(); e.tap();
+        e.start(8); e.move(53); e.move(98); e.end();
+        assert.deepEqual(e.seeks, [160]);
+        e.video.play(); e.video.fire('playing');
+        assert.equal(e.video.paused,true);
+        const next = e.addVideo();
+        e.window.tick();
+        next.play(); next.fire('playing');
+        assert.equal(next.paused,false);
+        assert.equal(e.video.paused,true);
+        e.tap(); e.tap();
+        assert.equal(e.video.paused,false);
+    }
+});
+
+test('second tap never reaches the page in the middle or either side, including a newly revealed play button', () => {
+    for (const shortsPlayer of [false,true]) {
+        for (const x of [450,120,780]) {
+            for (const overlay of [false,true]) {
+                const e=fixture({shortsPlayer});
+                e.root.appendChild(e.button);
+                e.tap(x,300);
+                e.advance(100);
+                const target = overlay ? e.button : e.video;
+                e.retarget(target);
+                const leaked = [];
+                for (const type of ['pointerdown','touchstart','pointerup','touchend','click','dblclick']) {
+                    e.document.addEventListener(type, () => leaked.push(type));
+                }
+                e.emit('pointerdown'); e.start(x,300,target); e.advance(50);
+                e.emit('pointerup'); e.end(); e.emit('click',0); e.emit('dblclick',0);
+                assert.deepEqual(leaked,[], 'second tap at x=' + x + ', button=' + overlay);
+                assert.equal(e.video.paused,true);
+            }
+        }
+    }
+});
+
+test('a fresh vertical swipe in the middle still goes to the page, including after a double tap', () => {
+    const e=fixture({shortsPlayer:true});
+    e.tap(); e.tap();
+    e.retarget(e.video);
+    assert.ok(!e.emit('pointerdown').stopped);
+    assert.ok(!e.start().stopped);
+    assert.ok(!e.move(450,410).stopped);
+    assert.ok(!e.emit('pointermove').stopped);
+    assert.ok(!e.emit('pointerup').stopped);
+    assert.ok(!e.end().stopped);
+    assert.equal(e.video.paused,true);
+});
+
+test('WebKit click without pointer metadata cannot restart via the center button', () => {
+    const e=fixture();
+    e.root.appendChild(e.button);
+    e.tap(); e.tap();
+    const event={target:e.button, clientX:450, clientY:300, detail:2, isTrusted:true,
+        cancelable:true, preventDefault(){this.prevented=true;},stopImmediatePropagation(){this.stopped=true;}};
+    e.window.fire('click',event);
+    assert.ok(event.stopped && event.prevented);
+    const accessible = {...event, detail:0, stopped:false, prevented:false};
+    e.window.fire('click',accessible);
+    assert.ok(!accessible.stopped);
+    assert.equal(e.window.__smartTubeManuallyPaused(e.video),false);
+});
+
+test('a center double tap is timed at second contact, and a canceled second touch never toggles', () => {
+    for (const canceled of [true,false]) {
+        const e=fixture();
+        e.tap();
+        e.advance(270);
+        e.emit('pointerdown');
+        assert.ok(e.start().stopped);
+        e.advance(65);
+        e.emit(canceled ? 'pointercancel' : 'pointerup');
+        if (canceled) e.emit('touchcancel',0); else e.end();
+        assert.equal(e.video.paused,!canceled);
+        assert.equal(e.window.__smartTubeManuallyPaused(e.video),!canceled);
+    }
+});
+test('small successive move events accumulate into a slow upward lock after choosing a speed', () => {
+    const e=fixture();
+    e.start(); e.advance(550); e.move(550);
+    for(let y=299; y>=240; y--) e.move(550,y);
+    e.end();
+    assert.equal(e.video.playbackRate,2.5);
+    assert.match(e.toast,/已固定 2.5/);
+});
+
+test('a page hold timer started by the first center tap is released before it can change speed', () => {
+    for (const shortsPlayer of [false,true]) {
+        for (const cancel of [false,true]) {
+            const e=fixture({shortsPlayer});
+            let pageHold;
+            e.document.addEventListener('touchstart', () => {
+                pageHold = e.ctx.setTimeout(() => { e.video.playbackRate = 2; }, 500);
+            });
+            for (const type of ['touchend','touchcancel']) {
+                e.document.addEventListener(type, () => e.ctx.clearTimeout(pageHold));
+            }
+            if (cancel) {
+                e.start(); e.emit('touchcancel',0);
+            } else {
+                e.tap(); e.tap();
+                assert.equal(e.video.paused,true);
+            }
+            e.advance(1000);
+            assert.equal(e.video.playbackRate,1.25);
+        }
+    }
+});
+
+test('a double tap with a slow second release never enters speed selection or changes the chosen rate', () => {
+    for (const shortsPlayer of [false,true]) {
+        for (const x of [120,450,780]) {
+            const e=fixture({shortsPlayer});
+            e.video.playbackRate=1.75;
+            e.tap(x); e.advance(160); e.start(x+4);
+            e.advance(600);
+            assert.equal(e.video.playbackRate,1.75);
+            e.move(x+6,296); e.end();
+            assert.equal(e.video.paused,true);
+            e.advance(1200);
+            assert.equal(e.video.playbackRate,1.75);
+            e.tap(x); e.tap(x);
+            assert.equal(e.video.paused,false);
+            assert.equal(e.video.playbackRate,1.75);
+        }
+    }
+});
+
+test('drag or cancel on a second contact cannot lock 2x, and a later single hold still works', () => {
+    for (const cancel of [false,true]) {
+        const e=fixture();
+        e.tap(); e.start(); e.advance(700);
+        if (cancel) e.emit('touchcancel',0);
+        else { e.move(450,210); e.end(); }
+        assert.equal(e.video.playbackRate,1.25);
+        assert.equal(e.video.paused,false);
+        e.advance(400); e.start(); e.advance(550);
+        assert.equal(e.video.playbackRate,2);
+        e.end();
+        assert.equal(e.video.playbackRate,1.25);
+    }
+});
+
+test('second pointerdown just inside the double-tap window cannot become a long press on late touchstart', () => {
+    for (const showButton of [false,true]) {
+        const e=fixture();
+        e.root.appendChild(e.button);
+        e.tap(); e.advance(295);
+        const target=showButton ? e.button : e.video;
+        e.point(450,300,target);
+        assert.ok(e.emit('pointerdown').stopped);
+        e.advance(30);
+        assert.ok(e.start(450,300,target).stopped);
+        e.advance(750);
+        assert.equal(e.video.playbackRate,1.25);
+        assert.ok(e.emit('pointerup').stopped);
+        e.end();
+        assert.equal(e.video.paused,true);
+        assert.equal(e.video.playbackRate,1.25);
+    }
+});
+
+test('keyboard relay works when the wrapper has focus and reads the current video after a swap', () => {
+    const e=keyboardFrame(true);
+    assert.ok(e.emit('keydown','Space').stopped);
+    e.emit('keyup','Space');
+    e.document.embed.src='https://www.youtube.com/embed/second';
+    e.emit('keydown','ArrowRight');
+    e.emit('blur');
+    assert.deepEqual(e.messages,[
+        {key:'toggle',phase:'down',videoID:'example'},
+        {key:'toggle',phase:'up',videoID:'example'},
+        {key:'right',phase:'down',videoID:'second'},
+        {phase:'cancel',videoID:'second'}
+    ]);
+    e.document.embed.src='https://example.org/embed/second';
+    assert.ok(!e.emit('keydown','Space').stopped);
+    e.document.embed=null;
+    assert.ok(!e.emit('keydown','Escape').stopped);
+    assert.equal(e.messages.length,4);
+});
+
+test('WebKit key values still work when the physical key code is missing', () => {
+    for (const wrapper of [true,false]) {
+        const e=keyboardFrame(wrapper);
+        for (const [key,action] of [[' ','toggle'],['Escape','back'],['ArrowUp','louder'],
+            ['ArrowDown','quieter'],['ArrowLeft','left'],['ArrowRight','right'],['k','toggle']]) {
+            assert.ok(e.emit('keydown','',{key}).stopped);
+            assert.equal(e.messages.at(-1).key,action);
+            assert.ok(e.emit('keyup','Unidentified',{key}).stopped);
+        }
+        assert.ok(!e.emit('keydown','',{key:' ',metaKey:true}).stopped);
+        assert.ok(!e.emit('keydown','',{key:' ',target:{isContentEditable:true}}).stopped);
+    }
 });

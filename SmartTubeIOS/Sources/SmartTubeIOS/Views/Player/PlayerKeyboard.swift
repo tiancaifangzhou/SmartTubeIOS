@@ -1,4 +1,5 @@
 #if os(iOS)
+import GameController
 import SmartTubeIOSCore
 import SwiftUI
 import UIKit
@@ -60,6 +61,42 @@ struct PlayerKeyboard {
     }
 }
 
+// A physical press can be delivered by UIKit, GameController and WebKit.
+// Only the first route owns the press. An overlapping release cannot end
+// a new hold on a different route, or seek a second time.
+struct PlayerKeyEvents {
+    typealias Key = PlayerKeyboard.Key
+    enum Route { case hardware, responder, web, command }
+    private var owner: [Key: Route] = [:]
+    private var recent: [Key: (Route, Double)] = [:]
+
+    mutating func accept(
+        _ key: Key, _ phase: PlayerKeyboard.Phase, from route: Route, at now: Double
+    )
+        -> PlayerKeyboard.Phase?
+    {
+        if phase == .up {
+            guard owner[key] == route else { return nil }
+            owner[key] = nil
+            return .up
+        }
+        if let held = owner[key] {
+            return held == route ? .repeating : nil
+        }
+        guard phase == .down else { return nil }
+        if let (previous, time) = recent[key], previous != route, now - time < 0.12 { return nil }
+        recent[key] = (route, now)
+        owner[key] = route
+        return .down
+    }
+
+    mutating func cancel(_ route: Route) -> Bool {
+        let releaseRight = owner[.right] == route
+        owner = owner.filter { $0.value != route }
+        return releaseRight
+    }
+}
+
 #if os(iOS)
 extension PlayerKeyboard.Key {
     init?(_ key: UIKeyboardHIDUsage) {
@@ -93,37 +130,60 @@ final class PlayerKeyboardBridge: NSObject, WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         let frame = message.frameInfo
         guard let controller, controller.active, let id = controller.controls?.videoID,
-            !frame.isMainFrame, frame.securityOrigin.protocol == "https",
-            frame.securityOrigin.host == "www.youtube.com",
-            frame.request.url.flatMap(ShortsEmbedURL.videoId(fromEmbedURL:)) == id,
+            frame.securityOrigin.protocol == "https",
             let body = message.body as? [String: String], let phase = body["phase"]
         else { return }
+        // The wrapper can retain keyboard focus even when the embed is playing.
+        // Its isolated script reads the current iframe ID on each key event.
+        if frame.isMainFrame {
+            guard frame.securityOrigin.host == ShortsEmbedURL.appOrigin.host, body["videoID"] == id else { return }
+        } else {
+            guard frame.securityOrigin.host == "www.youtube.com",
+                frame.request.url.flatMap(ShortsEmbedURL.videoId(fromEmbedURL:)) == id
+            else { return }
+        }
         if phase == "cancel" {
-            controller.cancel()
+            controller.cancel(.web)
         } else if let code = body["key"], let key = PlayerKeyboard.Key(rawValue: code),
             let phase = PlayerKeyboard.Phase(rawValue: phase)
         {
-            controller.handle(key, phase)
+            controller.handle(key, phase, from: .web)
         }
     }
 
     private static let source = #"""
         (() => {
-            if (location.origin !== 'https://www.youtube.com' || !location.pathname.startsWith('/embed/')) return;
+            const wrapper = window.top === window;
+            if (wrapper) {
+                if (location.origin !== '\#(ShortsEmbedURL.appOrigin.absoluteString)') return;
+            } else if (location.origin !== 'https://www.youtube.com' || !location.pathname.startsWith('/embed/')) return;
             const relay = window.webkit?.messageHandlers?.playerKeyboard;
             if (!relay) return;
             const keys = new Map(Object.entries({
                 Space:'toggle', KeyK:'toggle', Escape:'back', ArrowLeft:'left', ArrowRight:'right',
                 ArrowUp:'louder', ArrowDown:'quieter', KeyJ:'rewind', KeyL:'forward'
             }));
+            const fallback = new Map([[' ', 'toggle'], ['k', 'toggle'], ['j', 'rewind'], ['l', 'forward']]);
             const held = new Set();
+            function send(message) {
+                if (wrapper) {
+                    const src = document.getElementById('yt')?.src;
+                    if (!src) return false;
+                    const url = new URL(src);
+                    if (url.origin !== 'https://www.youtube.com' || !url.pathname.startsWith('/embed/')) return false;
+                    message.videoID = url.pathname.slice('/embed/'.length);
+                    if (!message.videoID) return false;
+                }
+                relay.postMessage(message);
+                return true;
+            }
             function cancel() {
-                if (held.size) relay.postMessage({phase:'cancel'});
+                if (held.size) send({phase:'cancel'});
                 held.clear();
             }
             function handle(event) {
                 if (!event.isTrusted) return;
-                const key = keys.get(event.code) || (event.key === 'Escape' ? 'back' : null);
+                const key = keys.get(event.code) || keys.get(event.key) || fallback.get(event.key);
                 if (!key) return;
                 const up = event.type === 'keyup';
                 if (document.hidden || event.isComposing || event.metaKey || event.altKey ||
@@ -132,10 +192,10 @@ final class PlayerKeyboardBridge: NSObject, WKScriptMessageHandler {
                     if (up && held.has(key)) cancel();
                     return;
                 }
+                if (!send({key, phase:up ? 'up' : event.repeat ? 'repeating' : 'down'})) return;
                 event.preventDefault();
                 event.stopImmediatePropagation();
                 if (up) held.delete(key); else held.add(key);
-                relay.postMessage({key, phase:up ? 'up' : event.repeat ? 'repeating' : 'down'});
             }
             window.addEventListener('keydown', handle, true);
             window.addEventListener('keyup', handle, true);
@@ -146,106 +206,155 @@ final class PlayerKeyboardBridge: NSObject, WKScriptMessageHandler {
         """#
 }
 
-struct PlayerKeyboardControls: UIViewControllerRepresentable {
+struct PlayerKeyboardControls: UIViewRepresentable {
     let volume: VideoVolumePan
-    var surfaceTapRevision = 0
     var bridge: PlayerKeyboardBridge?
     var videoID: String?
-    var ready = true
     let back: () -> Void
     let transport: (PlayerKeyboard.Action) -> Void
 
-    @Environment(\.scenePhase) private var scenePhase
+    func makeUIView(context: Context) -> Controller { Controller() }
 
-    func makeUIViewController(context: Context) -> Controller { Controller() }
-
-    func updateUIViewController(_ controller: Controller, context: Context) {
-        controller.update(self, enabled: scenePhase == .active)
+    func updateUIView(_ view: Controller, context: Context) {
+        view.controls = self
+        view.connectIfNeeded()
     }
 
-    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
-        controller.detach()
+    static func dismantleUIView(_ view: Controller, coordinator: ()) {
+        view.detach()
+        view.controls = nil
     }
 
-    final class Controller: UIViewController {
-        private(set) var controls: PlayerKeyboardControls?
-        private var visible = false
-        private var enabled = false
+    /// Bind when actually attached to the player window. A separately presented
+    /// UIHostingController need not inherit SwiftUI's scenePhase or focus.
+    final class Controller: UIView {
+        var controls: PlayerKeyboardControls?
+        private weak var host: LandscapeAwareHostingController?
         private var input = PlayerKeyboard()
+        private var events = PlayerKeyEvents()
         private var holdTask: Task<Void, Never>?
-        private var pressed = Set<PlayerKeyboard.Key>()
-        var active: Bool { visible && enabled && viewIfLoaded?.window?.isKeyWindow == true }
+        private var observing = false
+        private var leaving = false
+        private var buttons: [GCControllerButtonInput] = []
+        private static weak var hardwareOwner: Controller?
 
-        override func loadView() {
-            view = UIView()
-            view.isUserInteractionEnabled = false
-            view.accessibilityElementsHidden = true
+        var active: Bool {
+            guard !leaving, let window, window.isKeyWindow,
+                window.windowScene?.activationState == .foregroundActive,
+                host?.presentedViewController == nil, host?.isBeingDismissed != true
+            else { return false }
+            return controls != nil
         }
 
-        override var canBecomeFirstResponder: Bool { visible && enabled }
+        override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { false }
+        override var canBecomeFirstResponder: Bool { active }
 
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            visible = true
-            acquireFocus()
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil { detach() } else { connectIfNeeded() }
         }
 
-        override func viewWillDisappear(_ animated: Bool) {
-            releaseFocus()
-            super.viewWillDisappear(animated)
-        }
-
-        func update(_ new: PlayerKeyboardControls, enabled: Bool) {
-            let refresh =
-                self.enabled != enabled || controls?.ready != new.ready
-                || controls?.surfaceTapRevision != new.surfaceTapRevision
-            controls = new
-            self.enabled = enabled
-            if !enabled {
-                if isFirstResponder { resignFirstResponder() }
-                cancel()
-            } else if refresh && pressed.isEmpty {
-                acquireFocus()
+        func connectIfNeeded() {
+            guard let window, let controls else { return }
+            if observing {
+                if Self.hardwareOwner == nil && GCKeyboard.coalesced != nil { connect() }
+                return
             }
+            observing = true
+            accessibilityElementsHidden = true
+            controls.bridge?.controller = self
+            var responder = next
+            while let current = responder {
+                if let parent = current as? LandscapeAwareHostingController {
+                    host = parent
+                    parent.playerKeys = self
+                    break
+                }
+                responder = current.next
+            }
+            let center = NotificationCenter.default
+            center.addObserver(
+                self, selector: #selector(connect), name: UIWindow.didBecomeKeyNotification, object: window)
+            center.addObserver(
+                self, selector: #selector(disconnect), name: UIWindow.didResignKeyNotification, object: window)
+            center.addObserver(
+                self, selector: #selector(connect), name: UIScene.didActivateNotification, object: window.windowScene)
+            center.addObserver(
+                self, selector: #selector(disconnect), name: UIScene.willDeactivateNotification,
+                object: window.windowScene)
+            center.addObserver(self, selector: #selector(connect), name: .GCKeyboardDidConnect, object: nil)
+            center.addObserver(self, selector: #selector(disconnect), name: .GCKeyboardDidDisconnect, object: nil)
+            connect()
         }
 
-        private func acquireFocus() {
-            guard visible, enabled else { return }
-            controls?.bridge?.controller = self
+        // Only subscribe to player keys. No text, system shortcuts or arbitrary
+        // keyboard input is forwarded to the page.
+        private static let bindings: [(GCKeyCode, PlayerKeyboard.Key)] = [
+            (.spacebar, .toggle), (.keyK, .toggle), (.escape, .back),
+            (.leftArrow, .left), (.rightArrow, .right), (.upArrow, .louder),
+            (.downArrow, .quieter), (.keyJ, .rewind), (.keyL, .forward),
+        ]
+
+        @objc func connect() {
+            guard active else { return }
             if !isFirstResponder { becomeFirstResponder() }
+            guard let keyboard = GCKeyboard.coalesced?.keyboardInput, Self.hardwareOwner !== self else { return }
+            Self.hardwareOwner?.disconnect()
+            for (code, key) in Self.bindings {
+                guard let button = keyboard.button(forKeyCode: code) else { continue }
+                buttons.append(button)
+                button.pressedChangedHandler = { @Sendable [weak self] _, _, down in
+                    Task { @MainActor in
+                        guard let self, Self.hardwareOwner === self, self.active else { return }
+                        if down && self.hasModifier { return }
+                        self.handle(key, down ? .down : .up, from: .hardware)
+                    }
+                }
+            }
+            if !buttons.isEmpty { Self.hardwareOwner = self }
         }
 
-        private func releaseFocus() {
-            visible = false
-            if controls?.bridge?.controller === self { controls?.bridge?.controller = nil }
-            if isFirstResponder { resignFirstResponder() }
-            cancel()
+        private var hasModifier: Bool {
+            guard let keyboard = GCKeyboard.coalesced?.keyboardInput else { return false }
+            let modifiers: [GCKeyCode] = [
+                .leftGUI, .rightGUI, .leftControl, .rightControl,
+                .leftAlt, .rightAlt, .leftShift, .rightShift,
+            ]
+            return modifiers.contains { keyboard.button(forKeyCode: $0)?.isPressed == true }
+        }
+
+        @objc private func disconnect() {
+            if Self.hardwareOwner === self {
+                for button in buttons { button.pressedChangedHandler = nil }
+                Self.hardwareOwner = nil
+            }
+            buttons.removeAll()
+            events = PlayerKeyEvents()
+            cancelHold()
         }
 
         func detach() {
-            releaseFocus()
-            controls = nil
+            NotificationCenter.default.removeObserver(self)
+            observing = false
+            if controls?.bridge?.controller === self { controls?.bridge?.controller = nil }
+            if host?.playerKeys === self { host?.playerKeys = nil }
+            host = nil
+            if isFirstResponder { resignFirstResponder() }
+            disconnect()
         }
 
-        override func resignFirstResponder() -> Bool {
-            let resigned = super.resignFirstResponder()
-            if resigned { cancel() }
-            return resigned
-        }
+        // The fullscreen host installs these even if the web view has focus.
+        // Right uses actual down/up events to distinguish tapping from holding.
+        static let shortcuts: [String: PlayerKeyboard.Key] = [
+            UIKeyCommand.inputEscape: .back, " ": .toggle, "k": .toggle,
+            UIKeyCommand.inputLeftArrow: .left, UIKeyCommand.inputUpArrow: .louder,
+            UIKeyCommand.inputDownArrow: .quieter, "j": .rewind, "l": .forward,
+        ]
 
-        // Escape is normally claimed by iPadOS focus navigation.
-        override var keyCommands: [UIKeyCommand]? {
-            guard active else { return nil }
-            let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(goBack))
-            escape.wantsPriorityOverSystemBehavior = true
-            return [escape]
-        }
-
-        @objc private func goBack() {
-            guard active else { return }
-            enabled = false
-            cancel()
-            controls?.back()
+        func shortcut(_ command: UIKeyCommand) {
+            guard let input = command.input, let key = Self.shortcuts[input] else { return }
+            handle(key, .down, from: .command)
+            handle(key, .up, from: .command)
         }
 
         override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -259,8 +368,14 @@ struct PlayerKeyboardControls: UIViewControllerRepresentable {
         }
 
         override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-            cancel()
+            cancel(.responder)
             super.pressesCancelled(presses, with: event)
+        }
+
+        override func resignFirstResponder() -> Bool {
+            let resigned = super.resignFirstResponder()
+            if resigned { cancel(.responder) }
+            return resigned
         }
 
         private func unhandled(_ presses: Set<UIPress>, phase: PlayerKeyboard.Phase) -> Set<UIPress> {
@@ -268,18 +383,17 @@ struct PlayerKeyboardControls: UIViewControllerRepresentable {
             for press in presses {
                 guard active, let hardware = press.key, let key = PlayerKeyboard.Key(hardware.keyCode) else { continue }
                 guard hardware.modifierFlags.intersection([.command, .alternate, .control, .shift]).isEmpty else {
-                    if phase == .up && pressed.contains(key) { cancel() }
+                    if phase == .up { cancel(.responder) }
                     continue
                 }
                 rest.remove(press)
-                handle(key, phase)
+                handle(key, phase, from: .responder)
             }
             return rest
         }
 
-        func cancel() {
-            pressed.removeAll()
-            cancelHold()
+        func cancel(_ route: PlayerKeyEvents.Route) {
+            if events.cancel(route) { cancelHold() }
         }
 
         private func cancelHold() {
@@ -288,11 +402,10 @@ struct PlayerKeyboardControls: UIViewControllerRepresentable {
             if let action = input.cancel() { controls?.transport(action) }
         }
 
-        func handle(_ key: PlayerKeyboard.Key, _ phase: PlayerKeyboard.Phase) {
-            guard active, let controls else { return }
-            var phase = phase
-            if phase == .down && !pressed.insert(key).inserted { phase = .repeating }
-            if phase == .up { pressed.remove(key) }
+        func handle(_ key: PlayerKeyboard.Key, _ phase: PlayerKeyboard.Phase, from route: PlayerKeyEvents.Route) {
+            guard active, let controls,
+                let phase = events.accept(key, phase, from: route, at: ProcessInfo.processInfo.systemUptime)
+            else { return }
             if phase == .down && (key == .back || key == .toggle) { cancelHold() }
             let action = input.handle(key, phase)
             if input.waitingForHold && holdTask == nil {
@@ -308,7 +421,10 @@ struct PlayerKeyboardControls: UIViewControllerRepresentable {
             }
             if let action {
                 switch action {
-                case .back: goBack()
+                case .back:
+                    leaving = true
+                    disconnect()
+                    controls.back()
                 case .volume(let percent): controls.volume.adjustFromKeyboard(percent: percent)
                 default: controls.transport(action)
                 }
@@ -316,6 +432,8 @@ struct PlayerKeyboardControls: UIViewControllerRepresentable {
         }
     }
 }
+
+#endif
 
 extension PlayerKeyboard.Action {
     // WebKit can have a more recent playhead and playback rate than the native
@@ -332,4 +450,3 @@ extension PlayerKeyboard.Action {
         eval("keyboard", "window.__smartTubeKeyboard?.(\(command));")
     }
 }
-#endif

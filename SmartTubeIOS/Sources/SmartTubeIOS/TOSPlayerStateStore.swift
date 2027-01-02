@@ -21,7 +21,7 @@ private let tosStoreLog = Logger(subsystem: "com.void.smarttube.app", category: 
 //   play(video:api:)  → create/reload vm, set .fullScreen
 //   minimize()        → set .miniPlayer (vm/WKWebView kept alive, audio continues)
 //   expand()          → set .fullScreen (re-present TOSPlayerView)
-//   stop()            → vm.pause() + vm.saveProgress(), release vm, set .hidden
+//   stop()            → vm.retire(), release vm, set .hidden
 
 @MainActor
 @Observable
@@ -166,10 +166,7 @@ public final class TOSPlayerStateStore {
         }
 
         // Stop and release any previous session.
-        if let existingVM = vm {
-            existingVM.pause()
-            existingVM.saveProgress()
-        }
+        vm?.retire()
 
         // Push the outgoing video onto the navigation history so swipe-right
         // (playPrevious) can return to it. FIFO-evict when the cap is reached.
@@ -197,24 +194,21 @@ public final class TOSPlayerStateStore {
         // under an already-presented TOSPlayerView, so re-wiring only on initial
         // appearance would leave the second-and-later vm's callbacks nil.
         // [weak self] avoids a retain cycle: self -> vm -> closure -> self.
-        newVM.onPlayNext = { [weak self] next in
-            self?.play(video: next, api: api)
+        newVM.onPlayNext = { [weak self, weak newVM] next in
+            guard let self, let newVM, self.vm === newVM else { return }
+            self.play(video: next, api: api)
         }
-        newVM.onPlayPrevious = { [weak self] in
-            guard let prev = self?.popHistory() else { return }
-            self?.play(video: prev, api: api)
+        newVM.onPlayPrevious = { [weak self, weak newVM] in
+            guard let self, let newVM, self.vm === newVM, let prev = self.popHistory() else { return }
+            self.play(video: prev, api: api)
         }
         self.vm = newVM
         self.currentVideo = video
         self.presentation = .fullScreen
         setActive()
         tosStoreLog.notice("[TOSPlayerStateStore] play — presentation set to .fullScreen, vm created for \(video.id)")
-        // When a new vm replaces the one on an already-presented full-screen player,
-        // YouTubeWebPlayerView is not re-created, so its window-ready callback (the only
-        // trigger that loads the embed since startIfNeeded() became a no-op) never fires
-        // for the new vm, leaving a black player. Start it directly; the method's own
-        // delay and hasStartedLoading guard keep this safe. A first open still waits for
-        // the window-ready callback (the cover animation must finish first).
+        // A swap inside an existing cover can start loading immediately.
+        // The VM guards against a second start when the new web view attaches.
         if playerAlreadyOnScreen {
             newVM.startIfNeededWhenWindowReady()
         }
@@ -254,9 +248,9 @@ public final class TOSPlayerStateStore {
             let state = resumeVM?.playerState
             if state != .playing, state != .buffering {
                 tosStoreLog.notice(
-                    "[TOSPlayerStateStore] minimize — playback did not resume (state=\(String(describing: state))), calling vm.play()"
+                    "[TOSPlayerStateStore] minimize — playback did not resume (state=\(String(describing: state))), checking pause intent"
                 )
-                resumeVM?.play()
+                resumeVM?.eval("resumeMiniPlayer", "window.__smartTubeResumeIfAllowed?.();")
             }
         }
     }
@@ -273,11 +267,7 @@ public final class TOSPlayerStateStore {
     /// Stop playback completely, release the WKWebView, and hide all player UI.
     public func stop() {
         tosStoreLog.notice("[TOSPlayerStateStore] stop — currentPresentation=\(String(describing: self.presentation))")
-        vm?.pause()
-        vm?.saveProgress()
-        vm?.clearNowPlayingInfo()
-        vm?.onPlayNext = nil
-        vm?.onPlayPrevious = nil
+        vm?.retire()
         vm = nil
         currentVideo = nil
         presentation = .hidden

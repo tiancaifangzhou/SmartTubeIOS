@@ -7,7 +7,7 @@
  * 3. 右侧 1/3 上下滑：调整视频音量。
  * 4. 单指长按约 0.55 秒：临时 2 倍速；松手或触摸取消恢复原速。
  *    长按触发后左右滑：右滑加速、左滑减速，以 2 倍速为基准，每约 50px 调整 0.25 倍。
- *    可选 0.25～4 倍速；正常松手后保持选中倍速，触摸取消则恢复原速。
+ *    可选 0.25～4 倍速；松手恢复原速，按住上滑再松手固定当前倍率。
  * 5. 单指轻点：尝试显示播放器控制栏；双击：暂停/播放。
  * 全屏中间竖向滑动交回原播放器；侧边拦截尽力保护全屏。
  * iPad Safari 系统级下滑退出全屏无法保证拦截；本版不包含网页全屏模式。
@@ -102,7 +102,7 @@
   }
 
   // ratio: 0~1 显示小进度条；top: true 显示在视频上方（倍速用）
-  function showToast(icon, text, ratio, top) {
+  function showToast(icon, text, ratio, top, whileHeld = false) {
     const video = (typeof G !== 'undefined' && G && G.video) || currentVideo;
     if (!video) return;
     try {
@@ -141,7 +141,7 @@
       el.classList.toggle('ytg-top', !!top);
       el.classList.add('ytg-show');
       clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => { el.classList.remove('ytg-show'); }, 900);
+      if (!whileHeld) toastTimer = setTimeout(() => { el.classList.remove('ytg-show'); }, 900);
     } catch (e) {
       if (window.console && console.error) console.error('[ytg] toast error:', e && e.message);
     }
@@ -356,15 +356,23 @@
   // mode: idle pending boost1(临时两倍速) holdSpeed(长按后选倍速) seek volume brightness native dead
   const G = {
     mode: 'idle', video: null, touchId: null, rect0: null,
-    nativeCenter: false, startedAt: 0, x0: 0, y0: 0, videoTime0: 0, volume0: 1, brightness0: 1,
+    nativeCenter: false, secondTap: false, startedAt: 0, x0: 0, y0: 0, videoTime0: 0, volume0: 1, brightness0: 1,
     seekTarget: null, moved: false, lpFired: false, lpTimer: 0,
     holdRate0: 1, holdBoosted: false, holdSelectedRate: 2,
+    holdX: 0, holdY: 0, holdRising: false, holdLocked: false,
   };
+  const SPEED_LOCK_DISTANCE = 48;
   const DOUBLE_TAP_MS = 300;
   const TAP_MAX_MS = 250;
   let sideExitGuardUntil = 0;
   const fullscreenDiagnostics = { guardedMethods: [], blockedExits: 0, unblockedSideExits: 0 };
+  const TAP_RADIUS = 40;
   let lastTap = null;
+  function followsTap(video, point) {
+    return !!lastTap && lastTap.video === video && Date.now() - lastTap.time <= DOUBLE_TAP_MS &&
+      Math.hypot(point.clientX - lastTap.x, point.clientY - lastTap.y) <= TAP_RADIUS;
+  }
+  let pointerStart = null;
   let touchClickBlock = null;
 
   let suppressMenuUntil = 0; // 手势刚结束时也屏蔽右键/长按菜单到这个时间点
@@ -465,19 +473,38 @@
 
   // YouTube owns playback state and can undo a bare HTMLMediaElement.pause().
   // Keep explicit pauses separate from a stalled autoplay or a WebKit page hide.
-  const manualPauses = new WeakMap();
-  function allowControlPlayback(video) {
-    // A settings or seek tap can leave the player paused. Clear only the brief
-    // rebound guard until an actual play event confirms the user resumed.
-    if (manualPauses.has(video)) manualPauses.set(video, 0);
+  const manualPauses = new WeakSet();
+  const playbackButtons = [
+    '.ytp-play-button', '.ytp-large-play-button', '.player-play-pause-button', '.player-play-pause',
+    '.player-play-button', '.player-pause-button', 'ytm-player-play-pause-button-renderer',
+    '[aria-label="Play" i]', '[aria-label="Pause" i]', '[aria-label^="Play (" i]', '[aria-label^="Pause (" i]',
+    '[aria-label="播放"]', '[aria-label^="播放 ("]', '[aria-label^="继续播放"]', '[aria-label^="繼續播放"]',
+    '[aria-label^="暂停"]', '[aria-label^="暫停"]',
+  ].join(',');
+  function isPlaybackButton(e) {
+    return eventPath(e).some(el => el?.closest?.(playbackButtons));
+  }
+  function shouldPlay(video) {
+    return manualPauses.has(video) || video.paused || !!video.ended;
   }
   window.__smartTubeManuallyPaused = video => manualPauses.has(video);
+  window.__smartTubeAllowPlay = video => manualPauses.delete(video);
+  // Reassert a pause on both media events and the normal player poll. YouTube
+  // may resume several seconds later, e.g. after a seek or a visibility change.
+  function enforcePause(video) {
+    if (!manualPauses.has(video) || video.paused || video.ended) return;
+    requestPlayback(video, false);
+  }
+  window.__smartTubeEnforcePause = enforcePause;
 
   function requestPlayback(video, play) {
     const player = document.getElementById('movie_player');
     const method = play ? 'playVideo' : 'pauseVideo';
     if (typeof player?.[method] === 'function' && player.querySelector('video') === video) {
-      try { player[method](); return; } catch {}
+      try {
+        player[method]();
+        if (play || video.paused) return;
+      } catch {}
     }
     if (play) {
       const failed = () => showToast('▶', '播放失败，请点击播放器播放按钮');
@@ -487,11 +514,10 @@
     }
   }
 
-  function togglePlayback(video) {
+  function togglePlayback(video, play = shouldPlay(video)) {
     prepareVideo(video);
-    const play = video.paused || video.ended;
     if (play) manualPauses.delete(video);
-    else manualPauses.set(video, Date.now() + 800);
+    else manualPauses.add(video);
     requestPlayback(video, play);
   }
 
@@ -528,8 +554,50 @@
     }
   };
 
+  function showTemporaryRate() {
+    showToast('⏩', G.holdSelectedRate + '× 临时 · 左右调速，上滑固定', null, true, true);
+  }
+
+  // Measure the upward stroke from the last horizontal selection. Once
+  // it starts, lateral drift must not change the speed being locked.
+  function updateHoldSpeed(point) {
+    const x = point.clientX, y = point.clientY;
+    const up = G.holdY - y;
+    // Don't move the lock origin on tiny vertical samples. A slow swipe
+    // can deliver dozens of moves of only a pixel each.
+    if (up > 0 && up < 10 && !G.holdRising && Math.abs(x - G.holdX) < 10) return;
+    if (up >= 10 && (G.holdRising || up >= Math.abs(x - G.holdX))) {
+      G.mode = 'holdSpeed';
+      G.holdRising = true;
+      if (!G.holdLocked && up >= SPEED_LOCK_DISTANCE) {
+        G.holdLocked = true;
+        showToast('🔒', '松手固定 ' + G.holdSelectedRate + '× · 下滑取消', null, true, true);
+      }
+      return;
+    }
+    G.holdRising = false;
+    if (G.holdLocked) {
+      G.holdLocked = false;
+      showTemporaryRate();
+    }
+    const dx = x - G.x0;
+    if (G.mode === 'boost1' && (Math.abs(dx) < 30 || Math.abs(dx) <= Math.abs(y - G.y0))) return;
+    G.mode = 'holdSpeed';
+    G.holdX = x;
+    G.holdY = y;
+    const steps = Math.sign(dx) * Math.round(Math.abs(dx) / 50);
+    const rate = clamp(2 + steps * 0.25, 0.25, 4);
+    if (rate === G.holdSelectedRate) return;
+    try {
+      G.video.playbackRate = rate;
+      G.holdSelectedRate = G.video.playbackRate;
+      showTemporaryRate();
+    } catch { showToast('ℹ', '当前播放器不支持该倍速', null, true); }
+  }
+
   function restoreHoldSpeed() {
     if (!G.holdBoosted) return;
+    toastEl?.classList.remove('ytg-show');
     if (G.video) {
       try { G.video.playbackRate = G.holdRate0; } catch (err) {}
     }
@@ -544,6 +612,7 @@
     clearTimeout(G.lpTimer);
     if (G.lpFired || G.moved) suppressMenuUntil = Date.now() + 700;
     G.nativeCenter = false;
+    G.secondTap = false;
     G.mode = 'idle'; G.video = null; G.touchId = null; G.rect0 = null;
     G.seekTarget = null; G.moved = false; G.lpFired = false;
   }
@@ -558,9 +627,29 @@
     }
     const first = e.touches[0];
     if (!first) return;
-    if (uiTarget(e)) {
+    // WebKit can deliver pointerdown before touchstart. Snapshot the state
+    // before a page handler has a chance to toggle playback on that press.
+    const pointer = pointerStart;
+    pointerStart = null;
+    const matchesPointer = video => pointer?.video === video && Date.now() - pointer.time < 150 &&
+      Math.hypot(first.clientX - pointer.x, first.clientY - pointer.y) < 10;
+    const initialPlay = video => matchesPointer(video) ? pointer.play : shouldPlay(video);
+    // A delayed touchstart can cross the double-tap deadline after pointerdown.
+    const secondPress = video => followsTap(video, first) ||
+      (matchesPointer(video) && pointer.secondTap && lastTap?.video === video);
+    // The first tap can reveal a central play/pause button under the second.
+    const playbackButton = isPlaybackButton(e);
+    const secondOnButton = playbackButton && secondPress(currentVideo);
+    if (uiTarget(e) && !secondOnButton) {
+      lastTap = null;
       touchClickBlock = null;
-      allowControlPlayback(currentVideo);
+      if (playbackButton && currentVideo) {
+        // Let YouTube handle a single button press immediately. If the button
+        // was already visible, a second tap must not undo the first one.
+        lastTap = {video: currentVideo, time: Date.now(), x: first.clientX, y: first.clientY,
+          play: initialPlay(currentVideo)};
+        manualPauses.delete(currentVideo);
+      }
       allowExplicitExit();
       return;
     }
@@ -569,7 +658,9 @@
     currentVideo = video;
     if (nativeControlHit(video, first.clientX, first.clientY)) {
       touchClickBlock = null;
-      allowControlPlayback(video);
+      // WebKit retargets native controls to <video>. The play button is
+      // at the leading end of the control strip, not the scrubber.
+      if (first.clientX <= video.getBoundingClientRect().left + 64) manualPauses.delete(video);
       return;
     }
     prepareVideo(video);
@@ -582,12 +673,15 @@
       if (r.width < 10 || r.height < 10) return;
       if (t.clientX < r.left || t.clientX > r.right || t.clientY < r.top || t.clientY > r.bottom) return;
 
-      // 按起手位置划分区域；中间必须传递真实起手事件，原生下滑才能识别。
-      G.nativeCenter = isVideoFullscreen(video) && inCenter(t.clientX, r);
+      // A fresh center press must reach the page for vertical swipes. Once
+      // a second tap starts, only this script may toggle playback on release.
+      G.secondTap = secondPress(video);
+      G.nativeCenter = !G.secondTap && isVideoFullscreen(video) && inCenter(t.clientX, r);
       if (G.nativeCenter) allowExplicitExit();
       if (!G.nativeCenter) blockNativeTouch(e);
       touchClickBlock = { video, x: t.clientX, y: t.clientY, until: Date.now() + 800 };
       G.startedAt = Date.now();
+      G.playOnDoubleTap = initialPlay(video);
       G.mode = 'pending';
       G.video = video;
       G.touchId = t.identifier;
@@ -598,16 +692,22 @@
       G.volume0 = video.muted ? 0 : (video.volume || 0);
       G.brightness0 = getBrightness(video);
       clearTimeout(G.lpTimer);
+      // The second press belongs to the double tap, even if its release
+      // is delayed. Only a fresh single press may start speed selection.
+      if (G.secondTap) return;
       G.lpTimer = setTimeout(() => {
-        if (G.mode === 'pending' && !G.moved && G.video) {
+        if (G.mode === 'pending' && !G.secondTap && !G.moved && G.video === video && G.touchId === t.identifier) {
           lastTap = null;
           G.lpFired = true;
           G.mode = 'boost1';
           G.holdRate0 = G.video.playbackRate || 1;
           G.holdBoosted = true;
-          G.holdSelectedRate = 2;
-          try { G.video.playbackRate = 2; } catch (err) {}
-          showToast('⏩', '2x 临时加速 · 左右滑可选固定倍速', null, true);
+          G.holdX = G.x0;
+          G.holdY = G.y0;
+          G.holdRising = G.holdLocked = false;
+          try { G.video.playbackRate = 2; } catch {}
+          G.holdSelectedRate = G.video.playbackRate;
+          showTemporaryRate();
         }
       }, 550);
     }
@@ -623,8 +723,8 @@
       if (!t) return;
       const dx = t.clientX - G.x0, dy = t.clientY - G.y0;
       if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
-      if (Math.abs(dy) >= Math.abs(dx)) {
-        // 包括稍微按住后下滑：先恢复长按倍速，再放行原生竖向手势。
+      if (Math.abs(dy) >= Math.abs(dx) && (G.mode === 'pending' || dy > 0)) {
+        // 普通竖滑和长按后下滑仍交给播放器；长按后上滑留给倍速锁定。
         restoreHoldSpeed();
         clearTimeout(G.lpTimer);
         lastTap = null;
@@ -649,21 +749,7 @@
     const dx = t.clientX - G.x0, dy = t.clientY - G.y0;
 
     if (G.mode === 'boost1' || G.mode === 'holdSpeed') {
-      // 先长按，再明显左右滑动，才进入固定倍速选择；轻微抖动仍是临时加速。
-      if (G.mode === 'boost1' && Math.abs(dx) >= 30 && Math.abs(dx) > Math.abs(dy)) {
-        G.mode = 'holdSpeed';
-        G.moved = true;
-        lastTap = null;
-      }
-      if (G.mode === 'holdSpeed') {
-        const steps = Math.sign(dx) * Math.round(Math.abs(dx) / 50);
-        const rate = clamp(2 + steps * 0.25, 0.25, 4);
-        try {
-          video.playbackRate = rate;
-          G.holdSelectedRate = video.playbackRate;
-          showToast('⏩', G.holdSelectedRate + 'x · 松手后保持', null, true);
-        } catch (err) { showToast('ℹ', '播放器不支持这个倍速', null, true); }
-      }
+      updateHoldSpeed(t);
       return;
     }
 
@@ -713,7 +799,11 @@
       if (!e.touches || e.touches.length === 0) clearState();
       return;
     }
-    if (G.video) blockNativeTouch(e);
+    // A center touchstart was passed through for vertical swipes. The page
+    // must see its matching release to disarm its own hold-to-speed timer.
+    // Still cancel the compatibility click. The second press stays private.
+    if (G.nativeCenter) prevent(e);
+    else if (G.video) blockNativeTouch(e);
     const video = G.video;
     if (G.mode === 'dead' && e.touches && e.touches.length > 0) return;
 
@@ -735,26 +825,29 @@
       cancelGesture();
       return;
     }
-    if (G.mode === 'holdSpeed' && video) {
-      // 只有正常松手才提交；中断、第二根手指、切换视频仍走恢复逻辑。
+    // A quick upward stroke can land entirely in the release event.
+    if (G.holdBoosted && release) updateHoldSpeed(release);
+    if (G.holdBoosted && G.holdLocked && video) {
+      // 只有明确上滑并正常松手才固定；中断和单纯左右调速均恢复原速。
       try {
         video.playbackRate = G.holdSelectedRate;
         G.holdBoosted = false;
-        showToast('⏩', '已固定 ' + video.playbackRate + 'x', null, true);
-      } catch (err) { showToast('ℹ', '固定倍速失败，恢复原速', null, true); }
+        showToast('🔒', '已固定 ' + video.playbackRate + '×', null, true);
+      } catch {
+        restoreHoldSpeed();
+        showToast('ℹ', '固定倍速失败，恢复原速', null, true);
+      }
     } else if (G.mode === 'pending' && !G.moved && !G.lpFired && video) {
       sideExitGuardUntil = 0; // 轻点不建立滑动结束后的保护期
-      prevent(e);
-      try { e.stopPropagation(); } catch (err) {}
       wakeControls(video); // 轻点立即显示控制栏，双击仍只切换一次播放状态
       const now = Date.now();
-      if (now - G.startedAt <= TAP_MAX_MS) {
-        const near = lastTap && Math.hypot(G.x0 - lastTap.x, G.y0 - lastTap.y) <= 40;
-        if (lastTap && lastTap.video === video && now - lastTap.time <= DOUBLE_TAP_MS && near) {
+      if (G.secondTap || now - G.startedAt <= TAP_MAX_MS) {
+        if (G.secondTap && lastTap?.video === video) {
+          const play = lastTap.play;
           lastTap = null;
-          togglePlayback(video);
+          togglePlayback(video, play);
         } else {
-          lastTap = { video, time: now, x: G.x0, y: G.y0 };
+          lastTap = { video, time: now, x: G.x0, y: G.y0, play: G.playOnDoubleTap };
         }
       } else {
         lastTap = null;
@@ -769,6 +862,7 @@
   }
 
   function cancelGesture() {
+    pointerStart = null;
     endKeyboardBoost();
     lastTap = null;
     clearState();
@@ -777,8 +871,7 @@
   function onTouchCancel(e) {
     if (G.mode === 'idle') return;
     if (G.mode === 'native') { cancelGesture(); return; }
-    if (G.video) blockNativeTouch(e);
-    prevent(e);
+    if (G.video && !G.nativeCenter) blockNativeTouch(e);
     cancelGesture();
   }
 
@@ -786,22 +879,35 @@
   const fullscreenTouchPointers = new Set();
   function onFullscreenPointer(e) {
     if (e.pointerType !== 'touch') {
-      if (e.type === 'pointerdown' && uiTarget(e)) allowControlPlayback(currentVideo);
+      if (e.type === 'pointerdown') {
+        touchClickBlock = null;
+        if (isPlaybackButton(e)) manualPauses.delete(currentVideo);
+      }
       return;
     }
     if (e.type === 'pointerdown') {
-      if (uiTarget(e)) { allowExplicitExit(); return; }
+      pointerStart = null;
+      const ui = uiTarget(e);
+      if (ui && !isPlaybackButton(e)) { allowExplicitExit(); return; }
       const video = findVideoAtPoint(e.clientX, e.clientY, e);
       if (!video || nativeControlHit(video, e.clientX, e.clientY)) return;
       currentVideo = video;
-      if (!isVideoFullscreen(video)) return;
-      const target = e.target;
-      if (!target || !target.closest) return;
-      if (target.closest(UI_SELECTOR)) { allowExplicitExit(); return; }
-      const r = video.getBoundingClientRect();
-      if (r.width < 10 || r.height < 10 || e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return;
-      if (inCenter(e.clientX, r)) { allowExplicitExit(); return; } // 中间指针全程交回 YouTube
+      pointerStart = {video, time: Date.now(), x: e.clientX, y: e.clientY,
+        play: shouldPlay(video), secondTap: followsTap(video, e)};
+      // Pointer events can arrive before touchstart. Claim the entire second
+      // press even if the first tap revealed YouTube's central play button.
+      if (!pointerStart.secondTap) {
+        if (ui || inCenter(e.clientX, video.getBoundingClientRect())) { allowExplicitExit(); return; }
+        if (!isVideoFullscreen(video)) return;
+      }
       fullscreenTouchPointers.add(e.pointerId);
+    }
+    // Center press was passed through for native swipes. Keep the page
+    // from also handling an upward speed lock as navigation to the next Short.
+    if (G.nativeCenter && G.holdBoosted && e.type === 'pointermove' &&
+        (G.mode === 'holdSpeed' || e.clientY < G.y0)) {
+      blockNativeTouch(e);
+      return;
     }
     if (!fullscreenTouchPointers.has(e.pointerId)) return;
     // 不取消 pointerdown 的默认行为，保留浏览器生成 Touch Events 供单指手势使用。
@@ -813,17 +919,22 @@
   function onTouchClick(e) {
     // A touch click may be retargeted to a newly visible play button. A real
     // button touch already cleared touchClickBlock in onTouchStart.
-    if (uiTarget(e) && e.pointerType !== 'touch' && !e.sourceCapabilities?.firesTouchEvents) {
-      allowExplicitExit();
+    // A WebKit compatibility MouseEvent can lack pointerType. Real mouse
+    // presses clear touchClickBlock on pointerdown. Preserve accessibility
+    // activation (detail === 0) and genuine pointer controls.
+    const fromTouch = e.pointerType === 'touch' || e.sourceCapabilities?.firesTouchEvents;
+    if (!fromTouch && (e.pointerType || e.detail === 0)) {
+      if (uiTarget(e)) {
+        if (e.isTrusted && e.detail === 0 && isPlaybackButton(e)) manualPauses.delete(currentVideo);
+        allowExplicitExit();
+      }
       return;
     }
-    // 某些浏览器仍会生成触摸 click；只拦截视频画面上的触摸合成事件。
-    const fromTouch = e.pointerType === 'touch' || (e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents);
-    if ((!fromTouch && (e.pointerType || e.detail === 0)) || !touchClickBlock || Date.now() > touchClickBlock.until) return;
+    if (!touchClickBlock || Date.now() > touchClickBlock.until) return;
     const target = e.target;
     if (!target) return;
     if (!touchClickBlock.video || !eventPath(e).some(el => videoTarget(touchClickBlock.video, el))) return;
-    if (Math.hypot(e.clientX - touchClickBlock.x, e.clientY - touchClickBlock.y) > 40) return;
+    if (Math.hypot(e.clientX - touchClickBlock.x, e.clientY - touchClickBlock.y) > TAP_RADIUS) return;
     prevent(e);
     try { e.stopImmediatePropagation(); } catch (err) {}
   }
@@ -870,16 +981,10 @@
     if (known) known.style.touchAction = 'none';
     preparedVideos.add(video);
     video.addEventListener('play', () => {
-      if (video.paused) return;
-      // Ignore a delayed play from the same tap. A fresh double tap, keyboard
-      // toggle or control tap clears the guard before initiating playback.
-      if (Date.now() < manualPauses.get(video)) {
-        requestPlayback(video, false);
-        return;
-      }
-      manualPauses.delete(video);
-      if (settings.shortsPlayer && video.controls) showShortControls(video);
+      enforcePause(video);
+      if (settings.shortsPlayer && video.controls && !video.paused) showShortControls(video);
     });
+    video.addEventListener('playing', () => enforcePause(video));
     video.addEventListener('ratechange', () => {
       if (video === currentVideo) report({rate: video.playbackRate});
     });

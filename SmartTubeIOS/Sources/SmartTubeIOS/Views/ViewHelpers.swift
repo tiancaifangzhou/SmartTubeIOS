@@ -120,6 +120,7 @@ struct DownloadAlertItem: Identifiable {
 // MARK: - AccessibilityID
 
 enum AccessibilityID {
+    static let playbackMute = "tosPlayer.playbackMute"
     static let playbackSettings = "tosPlayer.playbackSettings"
     static let playbackSettingsPanel = "tosPlayer.playbackSettingsPanel"
 }
@@ -165,6 +166,8 @@ enum AppSymbol {
     static let clock = "clock"
     static let questionCircle = "questionmark.circle"
     static let qrcode = "qrcode"
+    static let mutedSpeaker = "speaker.slash.fill"
+    static let speaker = "speaker.wave.2.fill"
     static let sourceCode = "chevron.left.forwardslash.chevron.right"
     static let colorSwatch = "circle.fill"
 

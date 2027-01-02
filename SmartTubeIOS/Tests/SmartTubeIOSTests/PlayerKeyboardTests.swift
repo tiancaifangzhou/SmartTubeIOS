@@ -67,4 +67,61 @@ struct PlayerKeyboardTests {
         #expect(input.handle(.louder, .up) == nil)
         #expect(input.handle(.left, .up) == nil)
     }
+
+    @Test func aSingleKeyDeliveredThroughMultipleRoutesOnlyRunsOnce() {
+        for key in [PlayerKeyboard.Key.toggle, .back, .left, .louder, .right] {
+            var events = PlayerKeyEvents()
+            #expect(events.accept(key, .down, from: .hardware, at: 1) == .down)
+            #expect(events.accept(key, .down, from: .web, at: 1.01) == nil)
+            #expect(events.accept(key, .up, from: .web, at: 1.02) == nil)
+            #expect(events.accept(key, .down, from: .command, at: 1.03) == nil)
+            #expect(events.accept(key, .up, from: .hardware, at: 1.04) == .up)
+            #expect(events.accept(key, .down, from: .responder, at: 1.05) == nil)
+            #expect(events.accept(key, .down, from: .hardware, at: 1.06) == .down)
+        }
+    }
+
+    @Test func webBlurCannotCancelAnExternalKeyboardHold() {
+        var events = PlayerKeyEvents()
+        #expect(events.accept(.right, .down, from: .hardware, at: 1) == .down)
+        #expect(events.cancel(.web) == false)
+        #expect(events.accept(.right, .up, from: .hardware, at: 2) == .up)
+        #expect(events.accept(.right, .down, from: .web, at: 3) == .down)
+        #expect(events.cancel(.web) == true)
+        #expect(events.accept(.right, .up, from: .web, at: 3.1) == nil)
+    }
+
+    @MainActor @Test func hardwareAndWebKeysProduceOneCommandBeforeAndAfterFocusMoves() {
+        var input = PlayerKeyboard()
+        var events = PlayerKeyEvents()
+        var scripts: [String] = []
+        func deliver(
+            _ key: PlayerKeyboard.Key, _ phase: PlayerKeyboard.Phase, _ route: PlayerKeyEvents.Route, _ time: Double
+        ) {
+            guard let phase = events.accept(key, phase, from: route, at: time),
+                let action = input.handle(key, phase)
+            else { return }
+            action.sendToEmbed { _, script in scripts.append(script) }
+        }
+
+        deliver(.toggle, .down, .hardware, 1)
+        deliver(.toggle, .down, .command, 1.01)
+        deliver(.toggle, .up, .command, 1.02)
+        deliver(.toggle, .up, .hardware, 1.05)
+        deliver(.left, .down, .web, 2)
+        deliver(.left, .down, .hardware, 2.01)
+        deliver(.left, .up, .hardware, 2.02)
+        deliver(.left, .up, .web, 2.03)
+        deliver(.right, .down, .hardware, 3)
+        deliver(.right, .up, .hardware, 3.05)
+        deliver(.toggle, .down, .web, 4)
+        deliver(.toggle, .up, .web, 4.02)
+        #expect(
+            scripts == [
+                "window.__smartTubeKeyboard?.('toggle');",
+                "window.__smartTubeKeyboard?.('seek', -10);",
+                "window.__smartTubeKeyboard?.('seek', 10);",
+                "window.__smartTubeKeyboard?.('toggle');",
+            ])
+    }
 }
