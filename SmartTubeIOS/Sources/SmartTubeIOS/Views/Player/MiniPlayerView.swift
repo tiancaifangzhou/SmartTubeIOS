@@ -13,6 +13,8 @@ import SmartTubeIOSCore
 struct MiniPlayerView: View {
     @Environment(PlayerStateStore.self) private var playerState
 
+    @State private var shortcuts = MiniPlayerShortcuts()
+
     var body: some View {
         HStack(spacing: 8) {
             // Live video thumbnail (same AVPlayerLayer, transplanted here)
@@ -36,6 +38,7 @@ struct MiniPlayerView: View {
             Spacer(minLength: 0)
 
             Button {
+                guard playerState.presentation == .miniPlayer else { return }
                 playerState.vm.togglePlayPause()
             } label: {
                 Image(systemName: playerState.vm.isPlaying ? "pause.fill" : "play.fill")
@@ -45,9 +48,11 @@ struct MiniPlayerView: View {
             }
             .buttonStyle(.plain)
             .contentShape(Rectangle())
+            .keyboardShortcut(shortcuts.shortcut(.space))
             .accessibilityIdentifier("miniPlayer.playPauseButton")
 
             Button {
+                guard playerState.presentation == .miniPlayer else { return }
                 playerState.stop()
             } label: {
                 Image(systemName: "xmark")
@@ -57,11 +62,13 @@ struct MiniPlayerView: View {
             }
             .buttonStyle(.plain)
             .contentShape(Rectangle())
+            .keyboardShortcut(shortcuts.shortcut(.escape))
             .accessibilityIdentifier("miniPlayer.closeButton")
         }
         .padding(.leading, 4)
         .padding(.trailing, 4)
         .frame(height: 62)
+        .task { await shortcuts.armAfterRelease() }
         .background(.regularMaterial)
         .contentShape(Rectangle())
         .onTapGesture { playerState.expand() }

@@ -202,7 +202,7 @@ public struct TOSPlayerView: View {
                         }
 
                     if !vm.hasVideoFrame {
-                        TOSStartupOverlay(vm: vm) { tosState.retryPlayback(vm) }
+                        TOSStartupOverlay(vm: vm, store: tosState)
                             .id(ObjectIdentifier(vm))
                     }
                     #endif
@@ -920,11 +920,12 @@ private enum PlaybackTuning {
     static let startupRetryDelay: Duration = .seconds(8)
 }
 
-/// Keep recovery independent of WebKit taps. A slow connection can finish
-/// loading normally without a forced reload or an interruption to playback.
+/// Give the initial session one automatic retry. The new overlay gets its
+/// own timeout and offers manual recovery if the screen is still blank.
 private struct TOSStartupOverlay: View {
     let vm: TOSPlayerViewModel
-    let retry: () -> Void
+    let store: TOSPlayerStateStore
+    @Environment(\.scenePhase) private var scenePhase
     @State private var delayed = false
 
     var body: some View {
@@ -933,8 +934,10 @@ private struct TOSStartupOverlay: View {
                 HStack(spacing: 16) {
                     Text(vm.playerError == nil ? "视频加载较慢" : "视频加载失败")
                         .foregroundStyle(.white)
-                    Button("重新加载", action: retry)
-                        .buttonStyle(.borderedProminent)
+                    Button("重新加载") {
+                        store.retryPlayback(vm)
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
                 .padding(12)
                 .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 14))
@@ -947,9 +950,11 @@ private struct TOSStartupOverlay: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(delayed || vm.playerError != nil)
-        .task {
+        .task(id: scenePhase) {
+            guard scenePhase == .active, !delayed else { return }
             do { try await Task.sleep(for: PlaybackTuning.startupRetryDelay) } catch { return }
-            delayed = true
+            guard !Task.isCancelled, !vm.hasVideoFrame else { return }
+            if !store.retryPlayback(vm, automatic: true) { delayed = true }
         }
     }
 }

@@ -2,8 +2,35 @@ import Testing
 
 @testable import SmartTubeIOS
 
+#if os(iOS)
+import SwiftUI
+import UIKit
+#endif
+
 @Suite("Player keyboard")
 struct PlayerKeyboardTests {
+    #if os(iOS)
+    @MainActor @Test func miniPlayerShortcutsYieldToTextEditing() async {
+        let keys = MiniPlayerShortcuts()
+        #expect(keys.shortcut(.escape) == nil)
+        await keys.armAfterRelease()
+        #expect(keys.shortcut(.escape)?.key == .escape)
+        #expect(keys.shortcut(.space)?.key == .space)
+        #expect(keys.shortcut(.space)?.modifiers.isEmpty == true)
+        for (begin, end) in [
+            (UITextField.textDidBeginEditingNotification, UITextField.textDidEndEditingNotification),
+            (UITextView.textDidBeginEditingNotification, UITextView.textDidEndEditingNotification),
+        ] {
+            NotificationCenter.default.post(name: begin, object: nil)
+            #expect(keys.shortcut(.space) == nil)
+            #expect(keys.shortcut(.escape) == nil)
+            NotificationCenter.default.post(name: end, object: nil)
+            #expect(keys.shortcut(.space) != nil)
+            #expect(keys.shortcut(.escape) != nil)
+        }
+    }
+    #endif
+
     @Test func rightTapSeeksOnceOnRelease() {
         var input = PlayerKeyboard()
         #expect(input.handle(.right, .down) == nil)

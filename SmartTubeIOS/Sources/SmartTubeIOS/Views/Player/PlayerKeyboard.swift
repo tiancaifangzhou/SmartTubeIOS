@@ -98,6 +98,43 @@ struct PlayerKeyEvents {
 }
 
 #if os(iOS)
+/// The mini-player lives in the browsing view. Use normal button shortcuts
+/// there so the player never takes first responder away from search or a sheet.
+@MainActor @Observable
+final class MiniPlayerShortcuts: NSObject {
+    private var armed = false
+    private var editing = false
+
+    override init() {
+        super.init()
+        let center = NotificationCenter.default
+        for name in [UITextField.textDidBeginEditingNotification, UITextView.textDidBeginEditingNotification] {
+            center.addObserver(self, selector: #selector(beginEditing(_:)), name: name, object: nil)
+        }
+        for name in [UITextField.textDidEndEditingNotification, UITextView.textDidEndEditingNotification] {
+            center.addObserver(self, selector: #selector(endEditing(_:)), name: name, object: nil)
+        }
+    }
+
+    @objc private func beginEditing(_ notification: Notification) { editing = true }
+    @objc private func endEditing(_ notification: Notification) { editing = false }
+
+    func armAfterRelease() async {
+        armed = false
+        // A held Escape from the fullscreen controller must not close both views.
+        while GCKeyboard.coalesced?.keyboardInput?.button(forKeyCode: .escape)?.isPressed == true {
+            do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
+        }
+        guard !Task.isCancelled else { return }
+        armed = true
+    }
+
+    func shortcut(_ key: KeyEquivalent) -> KeyboardShortcut? {
+        guard armed, !editing else { return nil }
+        return KeyboardShortcut(key, modifiers: [])
+    }
+}
+
 extension PlayerKeyboard.Key {
     init?(_ key: UIKeyboardHIDUsage) {
         switch key {

@@ -88,6 +88,51 @@ struct TOSPlayerReplacementTests {
         #expect(store.vm === player)
     }
 
+    @Test func startupTimeoutRetriesOnceAndStillAllowsManualRecovery() throws {
+        let store = TOSPlayerStateStore()
+        defer { store.stop() }
+        let video = Video(id: "a", title: "A", channelTitle: "Channel")
+        store.play(video: video, api: InnerTubeAPI(), incognito: true)
+        let first = try #require(store.vm)
+        #expect(store.retryPlayback(first, automatic: true))
+        let retry = try #require(store.vm)
+        #expect(first.isRetired)
+        #expect(retry.isIncognito)
+        #expect(!store.retryPlayback(first, automatic: true))
+        #expect(!store.retryPlayback(retry, automatic: true))
+        store.minimize()
+        store.expand()
+        #expect(!store.retryPlayback(retry, automatic: true))
+        #expect(store.vm === retry)
+        #expect(store.retryPlayback(retry))
+        let manual = try #require(store.vm)
+        #expect(!store.retryPlayback(manual, automatic: true))
+        #expect(store.history.isEmpty)
+
+        store.play(video: Video(id: "b", title: "B", channelTitle: "Channel"), api: InnerTubeAPI())
+        let next = try #require(store.vm)
+        #expect(!store.retryPlayback(manual, automatic: true))
+        #expect(store.retryPlayback(next, automatic: true))
+        #expect(store.currentVideo?.id == "b")
+        #expect(store.history.map(\.id) == ["a"])
+    }
+
+    @Test func startupTimeoutCannotInterruptPlaybackOrRestartAnInactivePlayer() throws {
+        let store = TOSPlayerStateStore()
+        store.play(video: Video(id: "a", title: "A", channelTitle: "Channel"), api: InnerTubeAPI())
+        let player = try #require(store.vm)
+        store.minimize()
+        #expect(!store.retryPlayback(player, automatic: true))
+        store.expand()
+        player.hasVideoFrame = true
+        #expect(!store.retryPlayback(player, automatic: true))
+        #expect(!store.retryPlayback(player))
+        #expect(store.vm === player)
+        store.stop()
+        #expect(!store.retryPlayback(player, automatic: true))
+        #expect(store.vm == nil)
+    }
+
     @Test func retryReplacesOnlyTheFailedSessionAndIgnoresLateUpdates() throws {
         let store = TOSPlayerStateStore()
         defer { store.stop() }

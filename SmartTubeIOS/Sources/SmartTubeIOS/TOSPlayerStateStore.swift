@@ -56,6 +56,9 @@ public final class TOSPlayerStateStore {
     // all consumers (TOSPlayerView, TOSMiniPlayerView) are in the same module.
     private(set) var vm: TOSPlayerViewModel?
 
+    // Survives replacement of the web view and mini-player transitions.
+    @ObservationIgnored private var didRetryStartup = false
+
     // MARK: - Navigation history (swipe-right / "previous")
     //
     // Pushed in play(video:api:) whenever a *different* video is opened while one
@@ -161,7 +164,11 @@ public final class TOSPlayerStateStore {
             return
         }
 
-        // Stop and release any previous session.
+        load(video: video, api: api, incognito: incognito, isRetry: false)
+    }
+
+    private func load(video: Video, api: InnerTubeAPI, incognito: Bool, isRetry: Bool) {
+        didRetryStartup = isRetry
         vm?.retire()
 
         // Push the outgoing video onto the navigation history so swipe-right
@@ -206,9 +213,13 @@ public final class TOSPlayerStateStore {
         // TOSWebPlayerHost starts each session once its web view is in the window.
     }
 
-    func retryPlayback(_ failed: TOSPlayerViewModel) {
-        guard presentation == .fullScreen, vm === failed, let currentVideo else { return }
-        play(video: currentVideo, api: failed.api, incognito: failed.isIncognito)
+    @discardableResult
+    func retryPlayback(_ failed: TOSPlayerViewModel, automatic: Bool = false) -> Bool {
+        guard presentation == .fullScreen, vm === failed, !failed.isRetired,
+            !failed.hasVideoFrame, let currentVideo, !automatic || !didRetryStartup
+        else { return false }
+        load(video: currentVideo, api: failed.api, incognito: failed.isIncognito, isRetry: true)
+        return true
     }
 
     /// Pops and returns the most recent video from the swipe-navigation history,

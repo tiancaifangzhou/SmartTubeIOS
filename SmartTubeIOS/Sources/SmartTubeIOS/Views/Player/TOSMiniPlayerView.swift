@@ -18,10 +18,13 @@ import SmartTubeIOSCore
 struct TOSMiniPlayerView: View {
     @Environment(TOSPlayerStateStore.self) private var tosState
 
+    @State private var shortcuts = MiniPlayerShortcuts()
+
     var body: some View {
         HStack(spacing: 0) {
             // Play / pause
             Button {
+                guard tosState.presentation == .miniPlayer else { return }
                 if tosState.vm?.playerState == .playing || tosState.vm?.playerState == .buffering {
                     tosState.vm?.pause()
                 } else {
@@ -34,6 +37,7 @@ struct TOSMiniPlayerView: View {
                     .foregroundStyle(.primary)
                     .frame(width: 52, height: 62)
             }
+            .keyboardShortcut(shortcuts.shortcut(.space))
             .accessibilityIdentifier("tosPlayer.miniPlayer.playPauseButton")
 
             // Thumbnail + title → tap to expand
@@ -79,6 +83,7 @@ struct TOSMiniPlayerView: View {
 
             // Dismiss
             Button {
+                guard tosState.presentation == .miniPlayer else { return }
                 tosState.stop()
             } label: {
                 Image(systemName: "xmark")
@@ -86,10 +91,12 @@ struct TOSMiniPlayerView: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 52, height: 62)
             }
+            .keyboardShortcut(shortcuts.shortcut(.escape))
             .accessibilityIdentifier("tosPlayer.miniPlayer.closeButton")
         }
         .padding(.leading, 4)
         .frame(height: 62)
+        .task { await shortcuts.armAfterRelease() }
         .background(.regularMaterial)
         // Without this, SwiftUI flattens this HStack's accessibility tree so each
         // child Button (play/pause, expand, close) inherits THIS container's

@@ -502,6 +502,21 @@ function usePlayerPoll(e, shortsPlayer=false, time=0) {
         runInNewContext(poll, e.ctx);
 }
 
+test('mini-player pause survives delayed minimize recovery until explicit resume', () => {
+    const e = fixture();
+    usePlayerPoll(e);
+    e.window.tick();
+    assert.equal(e.video.paused, false);
+    e.window.__smartTubeSetPaused(true);
+    e.advance(400);
+    e.window.__smartTubeResumeIfAllowed();
+    e.window.tick();
+    assert.equal(e.video.paused, true);
+    e.window.__smartTubeSetPaused(false);
+    e.window.tick();
+    assert.equal(e.video.paused, false);
+});
+
 test('pause intent survives delayed YouTube play, seek, visibility changes and mini-player recovery', () => {
     for (const shortsPlayer of [false,true]) {
         const e=fixture({shortsPlayer});
