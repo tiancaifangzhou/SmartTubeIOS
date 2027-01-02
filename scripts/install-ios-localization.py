@@ -1,4 +1,4 @@
-"""Expose the Swift package's Chinese catalog to main-bundle SwiftUI views in the iPad IPA."""
+"""Expose the Swift package's Chinese catalog to main-bundle SwiftUI views in the iOS IPA."""
 import plistlib
 import sys
 from pathlib import Path

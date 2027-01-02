@@ -1,9 +1,6 @@
 import AuthenticationServices
 import SmartTubeIOSCore
 import SwiftUI
-#if os(iOS)
-import UIKit
-#endif
 
 // MARK: - SettingsView
 //
@@ -485,18 +482,12 @@ public struct SettingsView: View {
 
     private var appVersion: String {
         let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
-        // Keep the bundle version numeric and style only the iPad About label.
-        let parts = v.split(separator: ".")
-        if parts.count == 3 {
-            #if os(iOS)
-            if UIDevice.current.userInterfaceIdiom == .pad {
-                return "\(parts[0]).\(parts[1]).(\(parts[2]))"
-            }
-            #endif
-            return v
-        }
         let b = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
+        #if os(iOS)
+        return "\(v)(b\(b))"
+        #else
         return "\(v) (\(b))"
+        #endif
     }
 }
 

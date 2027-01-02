@@ -1,26 +1,51 @@
-name: SmartTube unsigned iPad IPA
+name: SmartTube unsigned iOS IPA
 on:
   push:
     branches: ['build/ios-captions', 'fix/auto-translate-captions']
   workflow_dispatch:
     inputs:
       configuration:
-        description: iPad build configuration
+        description: iOS build configuration
         type: choice
         options: [Debug, Release]
-        default: Debug
+        default: Release
 
 permissions:
   contents: read
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test captions, playback controls and gestures
+        run: |
+          set -euo pipefail
+          for file in scripts/test-*.mjs; do node "$file"; done
+
   ipa:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - device: iPhone
+            family: 1
+          - device: iPad
+            family: 2
     runs-on: macos-26-intel
     timeout-minutes: 45
     env:
-      IPAD_VERSION: "5.9.11"
-      IPAD_BUILD: "11"
-      IPAD_CONFIGURATION: ${{ inputs.configuration || (github.ref_name == 'build/ios-captions' && 'Debug' || 'Release') }}
+      DEVICE_FAMILY: ${{ matrix.family }}
+      DEVICE_NAME: ${{ matrix.device }}
+      IOS_VERSION: "5.9"
+      IOS_BUILD: "12"
+      IOS_CONFIGURATION: ${{ inputs.configuration || 'Release' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -51,35 +76,35 @@ jobs:
                       if objects.get(objects[k].get("fileRef"), {}).get("path") != "GoogleService-Info.plist"]
           path.write_bytes(plistlib.dumps(project))
           PY
-      - name: Compile for iPad only
+      - name: Compile for ${{ matrix.device }}
         run: |
           xcodebuild build -workspace SmartTube.xcworkspace -scheme SmartTube \
-            -configuration "$IPAD_CONFIGURATION" -destination 'generic/platform=iOS' \
+            -configuration "$IOS_CONFIGURATION" -destination 'generic/platform=iOS' \
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-            MARKETING_VERSION="$IPAD_VERSION" CURRENT_PROJECT_VERSION="$IPAD_BUILD" TARGETED_DEVICE_FAMILY=2 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            MARKETING_VERSION="$IOS_VERSION" CURRENT_PROJECT_VERSION="$IOS_BUILD" TARGETED_DEVICE_FAMILY="$DEVICE_FAMILY" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             ENABLE_DEBUG_DYLIB=NO COMPILER_INDEX_STORE_ENABLE=NO GCC_GENERATE_DEBUGGING_SYMBOLS=NO
       - name: Package and check the device binary
         run: |
           set -euo pipefail
           mkdir Payload
-          ditto "$RUNNER_TEMP/DerivedData/Build/Products/${IPAD_CONFIGURATION}-iphoneos/SmartTube.app" Payload/SmartTube.app
-          python3 scripts/install-ipad-localization.py Payload/SmartTube.app
+          ditto "$RUNNER_TEMP/DerivedData/Build/Products/${IOS_CONFIGURATION}-iphoneos/SmartTube.app" Payload/SmartTube.app
+          python3 scripts/install-ios-localization.py Payload/SmartTube.app
           plutil -lint Payload/SmartTube.app/Info.plist
           python3 - <<'PY'
           import os, pathlib, plistlib
           app = pathlib.Path("Payload/SmartTube.app")
           for path in [app / "Info.plist", *app.glob("PlugIns/*.appex/Info.plist")]:
               info = plistlib.loads(path.read_bytes())
-              assert info["UIDeviceFamily"] == [2], path
-              assert info["CFBundleVersion"] == os.environ["IPAD_BUILD"], path
-              assert info["CFBundleShortVersionString"] == os.environ["IPAD_VERSION"], path
+              assert info["UIDeviceFamily"] == [int(os.environ["DEVICE_FAMILY"])], path
+              assert info["CFBundleVersion"] == os.environ["IOS_BUILD"], path
+              assert info["CFBundleShortVersionString"] == os.environ["IOS_VERSION"], path
           PY
           xcrun lipo Payload/SmartTube.app/SmartTube -verify_arch arm64
-          ditto -c -k --keepParent Payload SmartTube-iPad-unsigned.ipa
-          unzip -tq SmartTube-iPad-unsigned.ipa
+          ditto -c -k --keepParent Payload "SmartTube-$DEVICE_NAME-unsigned.ipa"
+          unzip -tq "SmartTube-$DEVICE_NAME-unsigned.ipa"
       - uses: actions/upload-artifact@v4
         with:
-          name: SmartTube-iPad-unsigned
-          path: SmartTube-iPad-unsigned.ipa
+          name: SmartTube-${{ matrix.device }}-unsigned
+          path: SmartTube-${{ matrix.device }}-unsigned.ipa
           if-no-files-found: error
           retention-days: 7

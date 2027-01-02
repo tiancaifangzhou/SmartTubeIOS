@@ -88,6 +88,24 @@ struct TOSPlayerReplacementTests {
         #expect(store.vm === player)
     }
 
+    @Test func shareUsesOnlyTheActiveFullscreenVideo() {
+        let store = TOSPlayerStateStore()
+        let api = InnerTubeAPI()
+        let first = Video(id: "first", title: "A", channelTitle: "Channel")
+        let second = Video(id: "bazx80pJEak", title: "B", channelTitle: "Channel")
+        store.play(video: first, api: api)
+        #expect(store.shareURL(for: first.id) == first.shareURL)
+        store.play(video: second, api: api)
+        #expect(store.shareURL(for: first.id) == nil)
+        #expect(store.shareURL(for: second.id)?.absoluteString == "https://www.youtube.com/watch?v=bazx80pJEak")
+        store.minimize()
+        #expect(store.shareURL(for: second.id) == nil)
+        store.expand()
+        #expect(store.shareURL(for: second.id) == second.shareURL)
+        store.stop()
+        #expect(store.shareURL(for: second.id) == nil)
+    }
+
     @Test func startupTimeoutRetriesOnceAndStillAllowsManualRecovery() throws {
         let store = TOSPlayerStateStore()
         defer { store.stop() }

@@ -213,6 +213,12 @@ public final class TOSPlayerStateStore {
         // TOSWebPlayerHost starts each session once its web view is in the window.
     }
 
+    /// The original cover can outlive several videos during swipe navigation.
+    func shareURL(for videoID: String) -> URL? {
+        guard presentation == .fullScreen, let currentVideo, currentVideo.id == videoID else { return nil }
+        return currentVideo.shareURL
+    }
+
     @discardableResult
     func retryPlayback(_ failed: TOSPlayerViewModel, automatic: Bool = false) -> Bool {
         guard presentation == .fullScreen, vm === failed, !failed.isRetired,

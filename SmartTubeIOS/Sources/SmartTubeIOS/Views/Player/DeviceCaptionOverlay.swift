@@ -49,7 +49,7 @@ private struct DeviceCaptionOverlay: View {
                         .id(session.translationRequest)
                 }
             } else {
-                Color.clear.onAppear { session.liveStatus = "本机翻译需 iPadOS 18" }
+                Color.clear.onAppear { session.liveStatus = "本机翻译需 iOS 18 或更高版本" }
             }
         }
     }

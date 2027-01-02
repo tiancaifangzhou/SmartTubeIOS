@@ -343,12 +343,11 @@ final class TOSPlayerViewModel: NSObject {
         self.keyboardBridge = keyboardBridge
         keyboardBridge.install(in: contentController)
         VideoGestureState.install(in: contentController)
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            contentController.addUserScript(
-                WKUserScript(
-                    source: TOSPlaybackSettingsScript.source, injectionTime: .atDocumentEnd,
-                    forMainFrameOnly: false, in: .page))
-        }
+        TOSShareBridge.install(in: contentController)
+        contentController.addUserScript(
+            WKUserScript(
+                source: TOSPlaybackSettingsScript.source, injectionTime: .atDocumentEnd,
+                forMainFrameOnly: false, in: .page))
         contentController.addUserScript(
             WKUserScript(
                 source: TOSPlayerSurfaceTapScript.source,

@@ -1,5 +1,5 @@
 #if os(iOS)
-/// iPad supplies its own top controls. Keep actual caption rendering intact.
+/// iOS supplies its own top controls. Keep actual caption rendering intact.
 enum TOSPlaybackSettingsScript {
     static let source = #"""
         (() => {
@@ -25,7 +25,50 @@ enum TOSPlaybackSettingsScript {
                     ['#player-control-overlay', '#movie_player', 'ytm-player-control-overlay-renderer'].flatMap(root =>
                         ['button','[role="button"]','ytm-button-renderer'].map(tag => root + ' ' + tag + '[aria-label="' + label + '"]')))
             ].join(',') + '{visibility:hidden!important;pointer-events:none!important}';
-            (document.head || document.documentElement).appendChild(style);
+            // Some mobile controls are siblings of movie_player. Hide the button
+            // itself: a nested SVG can override inherited visibility on the wrapper.
+            const button = ':is(button,[role="button"],ytm-button-renderer,yt-icon-button)';
+            const ccNames = ['字幕', 'captions', 'subtitles', 'closed caption', 'closed_caption'];
+            const labels = ['aria-label','title','data-tooltip-text','data-title-no-tooltip','aria-description']
+                .flatMap(attr => [...ccNames.map(name => '[' + attr + '*="' + name + '" i]'),
+                    '[' + attr + '="CC" i]']);
+            const icon = '.player-captions-icon,.player-cc-icon,.player-subtitles-icon,' +
+                '[icon*="closed_caption" i],[data-icon*="closed-caption" i],[aria-label="CC" i]';
+            style.textContent += [
+                '.ytp-subtitles-button', '.ytp-cc-button', '.ytp-captions-button',
+                '.player-subtitles-button', '.player-captions-button', '.player-cc-button',
+                '.player-closed-captions-button', 'ytm-player-captions-button-renderer',
+                'ytm-player-closed-captions-button-renderer', '[data-smarttube-cc]',
+                button + ':is(' + labels.join(',') + ')', button + ':has(' + icon + ')'
+            ].join(',') + '{display:none!important;pointer-events:none!important}';
+            // WebKit's own media controls use a separate pseudo-element.
+            style.textContent += 'video::-webkit-media-controls-toggle-closed-captions-button{display:none!important}';
+            const install = () => {
+                if (!style.isConnected) (document.head || document.documentElement).appendChild(style);
+            };
+            install();
+
+            // A few versions use only a text label, with no accessible name.
+            const markCC = el => {
+                if (/^cc$/i.test(el.textContent.trim())) el.setAttribute('data-smarttube-cc', '');
+            };
+            document.querySelectorAll(button).forEach(markCC);
+            new MutationObserver(records => {
+                install();
+                for (const record of records) {
+                    for (const node of record.addedNodes) {
+                        if (node.nodeType === 3) {
+                            if (/^cc$/i.test(node.textContent.trim())) {
+                                const parent = node.parentElement?.closest(button);
+                                if (parent) markCC(parent);
+                            }
+                        } else if (node.nodeType === 1 && node !== style) {
+                            if (node.matches(button)) markCC(node);
+                            node.querySelectorAll(button).forEach(markCC);
+                        }
+                    }
+                }
+            }).observe(document.documentElement, {childList:true, subtree:true});
 
             const heights = new Map([
                 ['tiny',144], ['small',240], ['medium',360], ['large',480], ['hd720',720],

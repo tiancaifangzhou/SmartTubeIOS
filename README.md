@@ -1,5 +1,9 @@
 # SmartTube
 
+**[中文改版 5.9(b12) · 下载 iPhone / iPad 版](https://github.com/fangzzhu/SmartTubeIOS-CN/releases/tag/v5.9-b12)**
+
+支持 iOS / iPadOS 17 及以上。请按设备选择 IPA，下载后需自行签名安装。下方 App Store 链接指向原版。
+
 A native Swift/SwiftUI YouTube client for **iPhone**, **iPad**, **macOS**, and **Apple TV**.  
 Zero ads. SponsorBlock auto-skip. DeArrow community titles. Google sign-in. Up to 8K.
 

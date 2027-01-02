@@ -18,14 +18,15 @@ function fixture(url = 'https://www.youtube.com/embed/bazx80pJEak') {
         querySelector: () => video
     };
     const window = {__nativeYTCallback:{postMessage: s => messages.push(JSON.parse(s))}};
-    let now=0;
+    let now=0, observe;
     runInNewContext(script, {
         window, location:new URL(url), Date:{now:()=>now},
+        MutationObserver: class { constructor(fn) { observe = fn; } observe() {} },
         setInterval: fn => {timers.add(fn); return fn;}, clearInterval: fn => timers.delete(fn),
-        document: {getElementById: () => player, querySelector: () => video, createElement: () => ({}),
-            head:{appendChild: el => styles.push(el.textContent)}}
+        document: {getElementById: () => player, querySelector: () => video, querySelectorAll: () => [], createElement: () => ({}),
+            head:{appendChild: el => { el.isConnected = true; styles.push(el.textContent); }}}
     });
-    return {player,video,messages,calls,styles,timers,action:window.__smartTubeQuality,
+    return {player,video,messages,calls,styles,timers,observe,action:window.__smartTubeQuality,
         tick(ms=1000) {now+=ms; timers.forEach(fn=>fn());},
         get last() {return messages.at(-1);}};
 }
@@ -113,8 +114,12 @@ test('only one menu observer at a time and none after closing', () => {
     assert.equal(e.messages.length,2);
 });
 
-test('iPad toolbar keeps the caption entry on the left and settings on the right', () => {
+test('iPhone and iPad toolbar keeps the caption entry on the left and settings on the right', () => {
     const toolbar = read('TOSPlayerView.swift').split('private func backButton')[1].split('private func secondaryControlButton')[0];
+    assert.doesNotMatch(toolbar,/userInterfaceIdiom/);
+    const setup=read('TOSPlayerViewModel.swift').split('VideoGestureState.install')[1].split('TOSPlayerSurfaceTapScript.source')[0];
+    assert.doesNotMatch(setup,/userInterfaceIdiom/);
+    assert.match(setup,/TOSShareBridge.install[\s\S]+TOSPlaybackSettingsScript.source/);
     assert.match(toolbar,/TOSCaptionMenu[\s\S]+Spacer\(minLength: 0\)[\s\S]+TOSPlaybackSettingsButton/);
     assert.equal(toolbar.match(/TOSCaptionMenu/g).length,1);
     assert.doesNotMatch(read('TOSPlaybackSettings.swift'),/字幕|CaptionMenu/);
@@ -132,4 +137,63 @@ test('quality details can provide choices without a level list; no video means n
     e.action(1080);
     assert.equal(e.last.current,0);
     assert.match(e.last.status,/正在切换/);
+});
+
+test('mobile CC icons, title-only controls and buttons inserted later are removed independently of captions', () => {
+    const e=fixture();
+    assert.match(e.styles[0], /\.player-cc-icon/);
+    assert.match(e.styles[0], /title\*="字幕"/);
+    assert.match(e.styles[0], /display:none!important/);
+    assert.match(e.styles[0], /webkit-media-controls-toggle-closed-captions-button/);
+    const marked=[];
+    const node = (textContent,button) => ({nodeType:1,textContent,matches:()=>button,querySelectorAll:()=>[],
+        setAttribute:key=>marked.push([key,textContent])});
+    e.observe([{addedNodes:[node('CC',true),node('CC',false),node('分享',true),node('字幕内容',false)]}]);
+    assert.deepEqual(marked,[['data-smarttube-cc','CC']]);
+});
+
+const shareScript = read('TOSShareBridge.swift').split('#"""')[1].split('"""#')[0];
+function shareFrame(url='https://www.youtube.com/embed/bazx80pJEak') {
+    const messages=[];
+    let click;
+    const window={innerWidth:1024,innerHeight:768,webkit:{messageHandlers:{shareVideo:{
+        postMessage:m=>messages.push({...m})
+    }}}, addEventListener:(name,fn,capture)=>{if(name==='click' && capture) click=fn;}};
+    const document={hidden:false};
+    runInNewContext(shareScript,{window,document,location:new URL(url)});
+    function tap(label, selector='#movie_player', extra={}) {
+        const control={getAttribute:key=>key==='aria-label'?label:null,
+            closest:s=>s.split(', ').includes(selector)?control:null,
+            getBoundingClientRect:()=>({left:32,top:648,width:64,height:48})};
+        const event={button:0,isTrusted:true,target:{closest:()=>control},
+            preventDefault(){this.prevented=true;},stopImmediatePropagation(){this.stopped=true;},...extra};
+        click?.(event);
+        return !!event.prevented && !!event.stopped;
+    }
+    return {document,tap,messages};
+}
+
+test('an iOS share tap hands only the button position to the native share sheet', () => {
+    const e=shareFrame();
+    for(const [label,selector] of [['分享','#movie_player'],['Share video','#player-control-overlay'],
+        ['','.ytp-share-button'],['service','.ytp-share-panel-service-button']]) {
+        assert.equal(e.tap(label,selector),true);
+        assert.deepEqual(e.messages.at(-1),{x:0.0625,y:0.875});
+    }
+    assert.equal(e.messages.length,4);
+});
+
+test('copy link, unrelated buttons, synthetic taps and non-player frames are not intercepted', () => {
+    const e=shareFrame();
+    assert.equal(e.tap('复制链接','.ytp-share-panel-service-button'),false);
+    assert.equal(e.tap('Copy link','ytm-share-target-renderer'),false);
+    assert.equal(e.tap('暂停'),false);
+    assert.equal(e.tap('分享','#unrelated'),false);
+    assert.equal(e.tap('分享','#movie_player',{isTrusted:false}),false);
+    assert.equal(e.tap('分享','#movie_player',{button:2}),false);
+    e.document.hidden=true;
+    assert.equal(e.tap('Share'),false);
+    assert.deepEqual(e.messages,[]);
+    for(const url of ['https://example.com/embed/bazx80pJEak','https://www.youtube.com/watch?v=bazx80pJEak'])
+        assert.equal(shareFrame(url).tap('分享'),false);
 });

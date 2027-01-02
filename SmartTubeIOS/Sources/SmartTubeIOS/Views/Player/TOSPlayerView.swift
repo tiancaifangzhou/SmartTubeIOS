@@ -243,7 +243,7 @@ public struct TOSPlayerView: View {
                     // Esc fully dismisses). A small fixed padding is enough to clear the
                     // status bar — see backButton's doc comment for why `topInset` must
                     // NOT be added here too.
-                    backButton(vm: vm)
+                    backButton(vm: vm, compact: geo.size.width < 520)
                         .opacity(controlsVisible || !vm.hasVideoFrame ? 1 : 0)
                         .allowsHitTesting(controlsVisible || !vm.hasVideoFrame)
                     #endif
@@ -466,7 +466,7 @@ public struct TOSPlayerView: View {
     // and pushes the button ~60pt further down than intended, into the row
     // where the IFrame player's own channel-info overlay sits — which is the
     // "back button is too low and doesn't work" regression reported on-device.
-    private func backButton(vm: TOSPlayerViewModel) -> some View {
+    private func backButton(vm: TOSPlayerViewModel, compact: Bool) -> some View {
         VStack {
             HStack(spacing: 4) {
                 Button {
@@ -481,52 +481,30 @@ public struct TOSPlayerView: View {
                 }
                 .accessibilityIdentifier("tosPlayer.backButton")
 
-                // Playback speed pill + more menu — placed here (rather than top-right)
-                // so they don't overlap the IFrame's own video-title/channel row, which
-                // sits just below the top-right corner.
-                speedButton(vm: vm)
-                if UIDevice.current.userInterfaceIdiom == .pad {
-                    TOSCaptionMenu(vm: vm)
-                }
+                // On narrow screens speed remains in Settings and rotation moves to the second row.
+                if !compact { speedButton(vm: vm) }
+                TOSCaptionMenu(vm: vm)
                 moreButton(vm: vm)
-
-                // Landscape lock — lets the user force landscape playback without
-                // disabling their device's portrait orientation lock. Ported from
-                // PlayerView+ControlElements.swift (the old AVPlayer pipeline) —
-                // this was never carried over when TOS became the iOS default,
-                // which is why it disappeared for users who had it before.
-                Button {
-                    isLandscapeLocked.toggle()
-                } label: {
-                    Image(systemName: isLandscapeLocked ? "lock.rotation" : "lock.rotation.open")
-                        .font(.title2)
-                        .foregroundStyle(.white)
-                        .padding(9)
-                        .background(.black.opacity(0.4))
-                        .clipShape(Circle())
-                }
-                .accessibilityIdentifier("tosPlayer.landscapeLockButton")
+                if !compact { landscapeLockButton }
 
                 Spacer(minLength: 0)
-                if UIDevice.current.userInterfaceIdiom == .pad {
-                    Button {
-                        vm.eval("toggleMute", "window.__smartTubeToggleMute?.();")
-                        showControls()
-                    } label: {
-                        Image(systemName: vm.isMuted ? AppSymbol.mutedSpeaker : AppSymbol.speaker)
-                            .font(.title2)
-                            .foregroundStyle(.white)
-                            .frame(width: 44, height: 44)
-                            .background(.black.opacity(0.55), in: Circle())
-                            .contentShape(Rectangle())
-                    }
-                    .disabled(!vm.isReady)
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(vm.isMuted ? "取消静音" : "静音")
-                    .accessibilityIdentifier(AccessibilityID.playbackMute)
-                    TOSPlaybackSettingsButton(vm: vm, isPresented: $showPlaybackSettings)
-                        .padding(.trailing, 8)
+                Button {
+                    vm.eval("toggleMute", "window.__smartTubeToggleMute?.();")
+                    showControls()
+                } label: {
+                    Image(systemName: vm.isMuted ? AppSymbol.mutedSpeaker : AppSymbol.speaker)
+                        .font(.title2)
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(.black.opacity(0.55), in: Circle())
+                        .contentShape(Rectangle())
                 }
+                .disabled(!vm.isReady)
+                .buttonStyle(.plain)
+                .accessibilityLabel(vm.isMuted ? "取消静音" : "静音")
+                .accessibilityIdentifier(AccessibilityID.playbackMute)
+                TOSPlaybackSettingsButton(vm: vm, isPresented: $showPlaybackSettings)
+                    .padding(.trailing, 8)
             }
             .padding(.top, 8)
             .padding(.leading, 16)
@@ -535,7 +513,7 @@ public struct TOSPlayerView: View {
             // the row above (already at 4 items, see its own comment), and kept in the
             // upper portion of the screen so it can never overlap YouTube's own bottom
             // scrubber/controls. Previous and next remain available during playback.
-            HStack(spacing: 24) {
+            HStack(spacing: compact ? 12 : 24) {
                 secondaryControlButton(symbol: "gobackward.\(store.settings.seekBackSeconds)") {
                     vm.seekRelative(-Double(store.settings.seekBackSeconds))
                 }
@@ -557,12 +535,27 @@ public struct TOSPlayerView: View {
                 .accessibilityIdentifier("tosPlayer.seekForwardButton")
 
                 Spacer()
+                if compact { landscapeLockButton.padding(.trailing, 8) }
             }
             .padding(.top, 12)
             .padding(.leading, 16)
 
             Spacer()
         }
+    }
+
+    private var landscapeLockButton: some View {
+        Button {
+            isLandscapeLocked.toggle()
+        } label: {
+            Image(systemName: isLandscapeLocked ? "lock.rotation" : "lock.rotation.open")
+                .font(.title2)
+                .foregroundStyle(.white)
+                .padding(9)
+                .background(.black.opacity(0.4))
+                .clipShape(Circle())
+        }
+        .accessibilityIdentifier("tosPlayer.landscapeLockButton")
     }
 
     private func secondaryControlButton(
@@ -656,9 +649,13 @@ public struct TOSPlayerView: View {
     //                     pure InnerTubeAPI fetch, rendered via the shared
     //                     CommentRowView (PlayerView+AuxViews.swift).
     private func moreButton(vm: TOSPlayerViewModel) -> some View {
-        Menu {
+        #if os(iOS)
+        let currentShareURL = tosState.shareURL(for: vm.videoId)
+        #else
+        let currentShareURL = video.shareURL
+        #endif
+        return Menu {
             #if os(iOS)
-            if UIDevice.current.userInterfaceIdiom != .pad { VideoGestureParameters() }
             Button("停止播放") { tosState.stop() }
             #endif
             if authService.isSignedIn {
@@ -709,7 +706,7 @@ public struct TOSPlayerView: View {
             }
             .accessibilityIdentifier("tosPlayer.moreMenu.sleepTimerRow")
 
-            if let url = video.shareURL {
+            if let url = currentShareURL {
                 ShareLink(item: url) {
                     Label("Share", systemImage: "square.and.arrow.up")
                 }

@@ -492,6 +492,8 @@ struct TOSCaptionMenu<Player: EmbedCaptionPlayer>: View {
             }
         } label: {
             Text(buttonTitle)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 12)
