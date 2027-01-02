@@ -36,7 +36,7 @@ extension ShortsEmbedPlayerViewModel {
 
         switch type {
         #if os(iOS)
-        case "captionLanguages", "captionChoice", "captionResult":
+        case "captionLanguages", "captionChoice", "captionResult", "captionLine":
             guard frameInfo.request.url.flatMap(ShortsEmbedURL.videoId(fromEmbedURL:)) == videoId else { return }
             handleCaptionMessage(json, frame: frameInfo)
         #endif
@@ -193,7 +193,7 @@ extension ShortsEmbedPlayerViewModel {
             let s = (json["state"] as? Int) ?? 999
             currentTime = t
             #if os(iOS)
-            if captionSession.translationState == .overlay { captionSession.translatedCaptions.updateCaptionCue(for: t) }
+            captionSession.updatePlayhead(t)
             #endif
             // Standby VMs suppress tick processing — skip notifications and
             // SponsorBlock checks for the background WKWebView.

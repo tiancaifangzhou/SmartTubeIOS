@@ -12,7 +12,11 @@ enum TOSCaptionScript {
             const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
             const valid = code => typeof code === 'string' && /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i.test(code);
             const option = key => {
-                try { return player()?.getOption('captions', key); } catch { return null; }
+                try {
+                    return key === 'tracklist'
+                        ? player()?.getOption('captions', key, {includeAsr: true})
+                        : player()?.getOption('captions', key);
+                } catch { return null; }
             };
             function renderer() {
                 try {
@@ -76,6 +80,60 @@ enum TOSCaptionScript {
             }, true);
 
             let currentRequest = null;
+            let liveTimer = null;
+            function readLine() {
+                // YouTube typically paints spans. WebKit may instead put timed text
+                // on the video element. Don't read the title or other player chrome.
+                const segments = document.querySelectorAll('.ytp-caption-segment');
+                const nodes = segments.length ? segments : document.querySelectorAll(
+                    '.captions-text, .ytp-caption-window-container .caption-window, .player-captions-text');
+                const text = Array.from(nodes, node => node.textContent).join(' ').trim();
+                if (text) return text;
+                const video = document.querySelector('video');
+                for (const track of Array.from(video?.textTracks || [])) {
+                    if (!['captions','subtitles'].includes(track.kind) || track.mode !== 'showing') continue;
+                    const line = Array.from(track.activeCues || [], cue => cue.text).join(' ').trim();
+                    if (line) return line;
+                }
+                return '';
+            }
+            const isChinese = code => /^(zh|cmn|yue)(-|$)/i.test(code);
+            const hasHan = text => /[\u3400-\u9fff]/.test(text);
+            function cancelLive() {
+                clearInterval(liveTimer);
+                liveTimer = null;
+            }
+            function trackList() {
+                const tracks = option('tracklist');
+                return Array.isArray(tracks) ? tracks : [];
+            }
+            function startLive(request, preferred) {
+                cancelLive();
+                currentRequest = request;
+                const tracks = [...trackList(), ...(renderer().captionTracks || [])];
+                const base = preferred || chineseTrack(tracks) ||
+                    tracks.find(t => t.languageCode === active().languageCode && !t.translationLanguage) ||
+                    tracks.find(t => !t.translationLanguage);
+                try {
+                    player()?.loadModule?.('captions');
+                    if (player()?.isSubtitlesOn?.() === false) player().toggleSubtitlesOn?.();
+                } catch {}
+                if (base) {
+                    const original = {...base};
+                    delete original.translationLanguage;
+                    setTrack(original);
+                }
+                let previous = null;
+                liveTimer = setInterval(() => {
+                    if (request !== currentRequest) return;
+                    const line = readLine().replace(/\s+/g, ' ').trim().slice(0, 1000);
+                    if (line === previous) return;
+                    previous = line;
+                    const source = active().languageCode || base?.languageCode || '';
+                    send({type: 'captionLine', request, source, line});
+                }, 250);
+            }
+            window.__smartTubeLive = startLive;
             const active = () => option('track') || {};
             const matches = code => {
                 // Some players remember the last language even while CC is disabled.
@@ -104,6 +162,7 @@ enum TOSCaptionScript {
                     .sort((a, b) => rank(a) - rank(b))[0];
             }
             async function select(code, request, automatic) {
+                cancelLive();
                 currentRequest = request;
                 if (!code) { setTrack({}); return; }
                 if (!valid(code)) return;
@@ -113,23 +172,36 @@ enum TOSCaptionScript {
                 // Let YouTube handle the original click first. Do not override a working choice.
                 await wait(300);
                 if (request !== currentRequest) return;
+                let original;
                 if (automatic || !matches(code)) {
                     try { player()?.loadModule?.('captions'); } catch {}
                     for (let i = 0; i < 8 && !option('tracklist')?.length; i++) {
                         await wait(150);
                         if (request !== currentRequest) return;
                     }
-                    const tracks = option('tracklist') || [];
+                    const tracks = trackList();
                     const raw = renderer().captionTracks || [];
                     const chinese = automatic && chineseTrack([...tracks, ...raw]);
                     if (chinese) code = chinese.languageCode;
-                    const source = chinese || pick(tracks, code) || pick(raw, code);
-                    if (source && (!matches(code) || (chinese && active().translationLanguage))) {
+                    const source = chinese || pick(tracks, code) || pick(raw, code) ||
+                        (automatic && (tracks[0] || raw[0]));
+                    if (source && (!matches(code) || (chinese && active().translationLanguage) ||
+                        (automatic && !chinese && !hasHan(readLine())))) {
                         try {
                             if (player()?.isSubtitlesOn?.() === false) player().toggleSubtitlesOn?.();
                         } catch {}
                         const base = {...source};
                         delete base.translationLanguage;
+                        original = base;
+                        // Keep the source track on while fetching translated text.
+                        // A failed translation must not make the working subtitles vanish.
+                        if (base.languageCode !== code && automatic && isChinese(code)) {
+                            startLive(request, base);
+                            report({sourceOnly: true});
+                            const vtt = await translatedText(code);
+                            if (vtt) report({vtt});
+                            return;
+                        }
                         setTrack(base);
                         if (base.languageCode !== code) {
                             await wait(350);
@@ -141,8 +213,25 @@ enum TOSCaptionScript {
                 }
                 await wait(750);
                 if (request !== currentRequest) return;
-                if (matches(code)) { report({enabled: true}); return; }
+                // A successful setOption only confirms the preference. A mobile
+                // embed can return that code even if no translated cues arrived.
+                for (let i = 0; i < 10 && matches(code); i++) {
+                    const line = readLine();
+                    if (line && (!isChinese(code) || hasHan(line))) {
+                        report({enabled: true});
+                        return;
+                    }
+                    await wait(250);
+                    if (request !== currentRequest) return;
+                }
 
+                if (isChinese(code) && original && !isChinese(original.languageCode)) {
+                    setTrack(original);
+                }
+                const vtt = await translatedText(code);
+                report(vtt ? {vtt} : {});
+            }
+            async function translatedText(code) {
                 // Some mobile embeds reject setOption. Fetch the same timed text in
                 // the frame's own session for the native, playhead-synced overlay.
                 const track = pick(renderer().captionTracks || [], code);
@@ -156,11 +245,13 @@ enum TOSCaptionScript {
                         const response = await fetch(url, {signal: AbortSignal.timeout(8000)});
                         if (response.ok) {
                             const vtt = await response.text();
-                            if (vtt.includes('-->')) { report({vtt}); return; }
+                            if (vtt.includes('-->') && (!isChinese(code) || hasHan(vtt))) {
+                                return vtt;
+                            }
                         }
                     }
                 }
-                report({});
+                return null;
             }
             window.__smartTubeCaptions = (code, request, automatic = false) => {
                 select(code, request, automatic).catch(() => {

@@ -325,7 +325,17 @@ public struct TOSPlayerView: View {
                         .frame(width: 0, height: 0)
                         .accessibilityHidden(true)
 
-                    if let cue = vm.captionSession.translatedCaptions.currentCaptionCue {
+                    if vm.captionSession.translationState == .live {
+                        DeviceCaptionOverlay(session: vm.captionSession)
+                            .id(vm.captionSession.translationRequest)
+                            .id(ObjectIdentifier(vm.captionSession))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                            .padding(.bottom, controlsVisible ? 132 : 94)
+                            .allowsHitTesting(false)
+                    }
+                    if vm.captionSession.translationState == .overlay,
+                        let cue = vm.captionSession.translatedCaptions.currentCaptionCue
+                    {
                         CaptionCueView(text: cue.text)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                             .padding(.bottom, controlsVisible ? 88 : 32)

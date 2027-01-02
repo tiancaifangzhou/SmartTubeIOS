@@ -33,7 +33,7 @@ extension TOSPlayerViewModel {
 
         switch type {
         #if os(iOS)
-        case "captionLanguages", "captionChoice", "captionResult":
+        case "captionLanguages", "captionChoice", "captionResult", "captionLine":
             handleCaptionMessage(json, frame: frameInfo)
         #endif
         case "surfaceTap":
@@ -193,7 +193,7 @@ extension TOSPlayerViewModel {
             let s = (json["state"] as? Int) ?? 999
             currentTime = t
             #if os(iOS)
-            if captionSession.translationState == .overlay { captionSession.translatedCaptions.updateCaptionCue(for: t) }
+            captionSession.updatePlayhead(t)
             #endif
             // "ready" fires on the very first poll, before video.duration has
             // necessarily loaded (the video starts muted for autoplay-policy

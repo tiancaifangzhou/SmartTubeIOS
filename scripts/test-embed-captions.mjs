@@ -7,11 +7,11 @@ import { runInNewContext } from 'node:vm';
 const source = readFileSync(new URL('../SmartTubeIOS/Sources/SmartTubeIOS/Views/Player/TOSCaptionScript.swift',
     import.meta.url), 'utf8').split('#"""')[1].split('"""#')[0];
 
-function embed({ reject = false, empty = false, disabled = false, extra = [] } = {}) {
+function embed({ reject = false, empty = false, disabled = false, extra = [], rendered = '你好' } = {}) {
     const messages = [], requests = [], changes = [];
     const track = {languageCode: 'en', kind: 'asr', isTranslatable: true,
         baseUrl: 'https://www.youtube.com/api/timedtext?lang=en&kind=asr&sig=A%2BB&fmt=srv3'};
-    let click, active = {};
+    let click, tick, active = {};
     const player = {
         isSubtitlesOn: () => !disabled,
         getPlayerResponse: () => ({captions: {playerCaptionsTracklistRenderer: {
@@ -26,13 +26,16 @@ function embed({ reject = false, empty = false, disabled = false, extra = [] } =
     };
     const window = {__nativeYTCallback: {postMessage: raw => messages.push(JSON.parse(raw))}};
     runInNewContext(source, {window, URL, AbortSignal, location: new URL('https://www.youtube.com/embed/abc'),
-        document: {getElementById: () => player, addEventListener: (_, fn) => { click = fn; }},
-        setInterval: () => {}, setTimeout: fn => fn(), fetch: async url => {
+        document: {getElementById: () => player, addEventListener: (_, fn) => { click = fn; },
+            querySelectorAll: selector => selector === '.ytp-caption-segment' ? [{textContent: rendered}] : [],
+            querySelector: () => null},
+        setInterval: (fn, ms) => { if (ms === 250) tick = fn; return ms; },
+        clearInterval: ms => { if (ms === 250) tick = null; }, setTimeout: fn => fn(), fetch: async url => {
             requests.push(url.href);
             return {ok: true, text: async () => empty ? '' : 'WEBVTT\n\n00:00.000 --> 00:02.000\n你好'};
         }});
     return {messages, requests, changes, select: window.__smartTubeCaptions,
-        tap: textContent => click({target: {textContent}})};
+        show: text => { rendered = text; tick?.(); }, tap: textContent => click({target: {textContent}})};
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
@@ -93,7 +96,7 @@ test('remembered track with CC still Off does not count as enabled', async () =>
 
 test('auto picks an existing Chinese source before requesting simplified translation', async () => {
     for (const [codes, expected] of [[['zh-Hant'], 'zh-Hant'], [['zh-TW', 'zh-CN'], 'zh-CN'],
-        [['en', 'zh'], 'zh'], [['zh-Hant', 'zh-Hans'], 'zh-Hans'], [[], 'zh-Hans']]) {
+        [['en', 'zh'], 'zh'], [['zh-Hant', 'zh-Hans'], 'zh-Hans']]) {
         const e = embed({extra: codes.map(languageCode => ({languageCode}))});
         e.select('zh-Hans', 7, true);
         await settle();
@@ -101,4 +104,42 @@ test('auto picks an existing Chinese source before requesting simplified transla
         assert.equal(e.messages.at(-1).enabled, true);
         assert.equal(Boolean(e.changes.at(-1).translationLanguage), codes.length === 0);
     }
+});
+
+
+test('a selected Chinese preference without actual Chinese text still triggers caption retrieval', async () => {
+    for (const rendered of ['', 'Only the source is showing']) {
+        const e = embed({rendered});
+        e.select('zh-Hans', 5);
+        await settle();
+        assert.ok(e.messages.at(-1).vtt);
+        assert.equal(e.messages.at(-1).enabled, undefined);
+        assert.equal(e.changes.at(-1).translationLanguage, undefined);
+    }
+});
+
+test('automatic translation retains original and streams changes even when YouTube translation is empty', async () => {
+    const e = embed({empty: true, rendered: ''});
+    e.select('zh-Hans', 12, true);
+    await settle();
+    assert.equal(e.messages[0].sourceOnly, true);
+    assert.ok(e.changes.every(t => !t.translationLanguage));
+    assert.equal(e.requests.length, 1);
+    e.show('first line');
+    e.show('first line');
+    e.show('second line');
+    e.show('');
+    assert.deepEqual(e.messages.slice(1).map(m => m.line), ['first line','second line','']);
+    assert.equal(e.messages[1].source, 'en');
+    e.select('', 13);
+    e.show('after off');
+    assert.equal(e.messages.length, 4);
+});
+
+test('separately downloaded Chinese text can supersede the live source', async () => {
+    const e = embed();
+    e.select('zh-Hans', 8, true);
+    await settle();
+    assert.equal(e.messages[0].sourceOnly, true);
+    assert.match(e.messages.at(-1).vtt, /你好/);
 });

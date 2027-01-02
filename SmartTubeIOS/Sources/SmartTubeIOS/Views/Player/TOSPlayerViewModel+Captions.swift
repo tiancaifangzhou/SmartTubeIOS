@@ -21,18 +21,49 @@ extension TOSPlayerViewModel: EmbedCaptionPlayer {}
 @MainActor @Observable
 final class EmbedCaptionSession {
     enum TranslationState: Equatable {
-        case off, loading, embedded, overlay, unavailable
+        case off, loading, embedded, overlay, unavailable, live
     }
 
     let translatedCaptions = CaptionsManager()
+    @ObservationIgnored var originalCode = ""
+    @ObservationIgnored var hasLiveLines = false
+    var liveSource = ""
+    var liveText = ""
+    var liveStatus = "等待原文字幕"
+    var liveOutput = ""
+
+    func updateLiveText(_ text: String, source: String) {
+        if source != liveSource || text.isEmpty { liveOutput = "" }
+        liveSource = source
+        liveText = text
+        if !text.isEmpty, source.hasPrefix("zh") || source.hasPrefix("yue") || source.hasPrefix("cmn") {
+            liveStatus = "中文原字幕"
+        }
+    }
+
     var translationState: TranslationState = .off
     var translationCode = ""
     var translationLanguages = ["en", "ja", "ko", "fr", "de", "es", "ru"]
     @ObservationIgnored var translationTask: Task<Void, Never>?
-    @ObservationIgnored var translationRequest = 0
+    var translationRequest = 0
     var automatic = false
 
+    func updatePlayhead(_ time: TimeInterval) {
+        if translationState == .overlay {
+            translatedCaptions.updateCaptionCue(for: time)
+        } else if translationState == .live, !originalCode.isEmpty, !hasLiveLines {
+            translatedCaptions.updateCaptionCue(for: time)
+            updateLiveText(translatedCaptions.currentCaptionCue?.text ?? "", source: originalCode)
+        }
+    }
+
     func reset() {
+        originalCode = ""
+        hasLiveLines = false
+        liveText = ""
+        liveOutput = ""
+        liveSource = ""
+        liveStatus = "等待原文字幕"
         translationRequest += 1
         translationTask?.cancel()
         translatedCaptions.reset()
@@ -54,9 +85,7 @@ extension EmbedCaptionPlayer {
 
     func selectTranslation(_ code: String, automatic: Bool = false) {
         guard code.isEmpty || Self.validLanguage(code) else { return }
-        captionSession.translationTask?.cancel()
-        captionSession.translationRequest += 1
-        captionSession.translatedCaptions.reset()
+        captionSession.reset()
         captionSession.automatic = automatic
         captionSession.translationCode = code
         captionSession.translationState = code.isEmpty ? .off : .loading
@@ -75,6 +104,13 @@ extension EmbedCaptionPlayer {
         }
     }
 
+    func startDeviceTranslation() {
+        captionSession.reset()
+        captionSession.translationCode = "zh-Hans"
+        captionSession.translationState = .live
+        eval("originalCaptions", "window.__smartTubeLive?.(\(captionSession.translationRequest));")
+    }
+
     func handleCaptionMessage(_ json: [String: Any], frame: WKFrameInfo) {
         guard frame.securityOrigin.host == "www.youtube.com", !frame.isMainFrame else { return }
         switch json["type"] as? String {
@@ -85,12 +121,24 @@ extension EmbedCaptionPlayer {
         case "captionChoice":
             guard let code = json["code"] as? String else { return }
             selectTranslation(code)
+        case "captionLine":
+            guard json["request"] as? Int == captionSession.translationRequest,
+                captionSession.translationState == .live, let line = json["line"] as? String
+            else { return }
+            if !line.isEmpty { captionSession.hasLiveLines = true }
+            guard captionSession.hasLiveLines else { return }
+            let source = json["source"] as? String ?? ""
+            captionSession.updateLiveText(String(line.prefix(1000)), source: Self.validLanguage(source) ? source : "")
         case "captionResult":
             guard json["request"] as? Int == captionSession.translationRequest,
                 captionSession.translationState == .loading
+                    || (captionSession.translationState == .live && json["vtt"] != nil)
             else { return }
             captionSession.translationTask?.cancel()
-            if json["enabled"] as? Bool == true {
+            if json["sourceOnly"] as? Bool == true {
+                captionSession.translationState = .live
+                loadTranslationFallback(vtt: nil)
+            } else if json["enabled"] as? Bool == true {
                 if let code = json["code"] as? String, Self.validLanguage(code) {
                     captionSession.translationCode = code
                 }
@@ -115,18 +163,48 @@ extension EmbedCaptionPlayer {
             let parser = WebVTTParser()
             var cues = vtt.map { parser.parseVTT($0) } ?? []
             var applied = code
+            var original: CaptionTrack?
             if cues.isEmpty, !Task.isCancelled,
-                let info = try? await api.fetchPlayerInfo(videoId: videoId),
-                let track = automatic
+                let info = try? await api.fetchPlayerInfo(videoId: videoId)
+            {
+                original =
+                    info.captionTracks.first { !$0.isAutoTranslated && !$0.isAutoGenerated }
+                    ?? info.captionTracks.first { !$0.isAutoTranslated }
+                let track =
+                    automatic
                     ? CaptionTrack.preferredChinese(in: info.captionTracks)
                     : CaptionTrack.matching(code, in: info.captionTracks)
-            {
-                applied = track.languageCode
-                cues = (try? await parser.fetchCues(from: track.baseURL)) ?? []
+                if let track {
+                    applied = track.languageCode
+                    cues = (try? await parser.fetchCues(from: track.baseURL)) ?? []
+                }
             }
             guard !Task.isCancelled, let self, self.captionSession.translationRequest == request else { return }
-            guard !cues.isEmpty else {
-                self.captionSession.translationState = .unavailable
+            let wantsChinese = code.hasPrefix("zh") || automatic
+            let hasChinese =
+                !wantsChinese
+                || cues.contains { cue in
+                    cue.text.unicodeScalars.contains { (0x3400...0x9fff).contains($0.value) }
+                }
+            guard !cues.isEmpty, hasChinese else {
+                guard wantsChinese && self.embedFrameInfo != nil else {
+                    self.captionSession.translationState = .unavailable
+                    return
+                }
+                if self.captionSession.translationState != .live {
+                    self.captionSession.translationState = .live
+                    self.eval("restoreOriginal", "window.__smartTubeLive?.(\(request));")
+                }
+                // Original timed text is another source for Apple Translation on
+                // embeds that paint subtitles without exposing any DOM spans.
+                guard !self.captionSession.hasLiveLines, let original,
+                    let lines = try? await parser.fetchCues(from: original.baseURL),
+                    !Task.isCancelled, self.captionSession.translationRequest == request,
+                    !self.captionSession.hasLiveLines, !lines.isEmpty
+                else { return }
+                self.captionSession.originalCode = original.languageCode
+                self.captionSession.translatedCaptions.captionCues = lines
+                self.captionSession.updatePlayhead(self.currentTime)
                 return
             }
             // Do not superimpose a source-language caption on the translated cue.
@@ -144,6 +222,7 @@ struct TOSCaptionMenu: View {
 
     private var buttonTitle: String {
         switch vm.captionSession.translationState {
+        case .live: return vm.captionSession.liveStatus
         case .off: return "字幕 · 关"
         case .loading: return "加载字幕…"
         case .unavailable: return vm.captionSession.automatic ? "无中文字幕" : "翻译失败"
@@ -154,6 +233,13 @@ struct TOSCaptionMenu: View {
     var body: some View {
         Menu {
             Button("自动中文字幕") { vm.selectTranslation("zh-Hans", automatic: true) }
+            if #available(iOS 18, *) {
+                Button("iPad 本机翻译为简体中文") { vm.startDeviceTranslation() }
+            }
+            if vm.captionSession.translationState == .live {
+                Text(vm.captionSession.liveStatus)
+                if vm.captionSession.liveText.isEmpty { Text("没有原文时，请在齿轮菜单选择原字幕") }
+            }
             Button("关闭字幕") { vm.selectTranslation("") }
             if vm.captionSession.translationState == .unavailable {
                 Button("未加载到字幕，点此重试") {

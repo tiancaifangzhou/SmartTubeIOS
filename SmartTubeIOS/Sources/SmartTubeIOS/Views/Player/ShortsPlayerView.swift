@@ -113,7 +113,17 @@ public struct ShortsPlayerView: View {
                     }
                 }
                 .ignoresSafeArea()
-                if let cue = vm.captionSession.translatedCaptions.currentCaptionCue {
+                if vm.captionSession.translationState == .live {
+                    DeviceCaptionOverlay(session: vm.captionSession)
+                        .id(vm.captionSession.translationRequest)
+                        .id(ObjectIdentifier(vm.captionSession))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .padding(.bottom, 150)
+                        .allowsHitTesting(false)
+                }
+                if vm.captionSession.translationState == .overlay,
+                    let cue = vm.captionSession.translatedCaptions.currentCaptionCue
+                {
                     CaptionCueView(text: cue.text)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                         .padding(.bottom, 110)
