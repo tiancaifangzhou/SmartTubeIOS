@@ -5,7 +5,6 @@ import SmartTubeIOSCore
 import os
 #if os(iOS)
 import UIKit
-import AVFoundation
 #endif
 
 private let tosViewLog = Logger(subsystem: "com.void.smarttube.app", category: "TOSPlayer")
@@ -75,26 +74,11 @@ public struct TOSPlayerView: View {
     @State private var reportSegmentAlert: DownloadAlertItem?
 
     #if os(iOS)
-    // MARK: - Brightness/volume drag gesture state (#19)
-    /// Screen brightness (left half) captured once at the start of a vertical drag,
-    /// so the drag adjusts *relative* to where it began rather than jumping to an
-    /// absolute value on the first touch. Reset to nil when the drag ends.
-    @State private var brightnessDragStart: Float?
-    /// Same idea for volume (right half) — captured from AVAudioSession.outputVolume.
-    @State private var volumeDragStart: Float?
-    /// One-shot request consumed by SystemVolumeControl's hidden MPVolumeView slider.
-    @State private var pendingVolume: Float?
-    /// Drives GestureAdjustmentHUD — nil hides it. Cleared shortly after the drag ends
-    /// rather than immediately, so the final value is visible for a moment.
-    @State private var gestureHUD: GestureAdjustmentInfo?
-    @State private var hudDismissTask: Task<Void, Never>?
-    #endif
-
-    #if os(iOS)
     /// Controls (back button, speed, more) are hidden on initial load and auto-hide
-    /// after `controlsHideDelay` seconds when shown. Video-surface taps toggle
+    /// after `controlsHideDelay` seconds when shown. Video-surface taps show
     /// them together with the embedded player controls without changing playback.
     @State private var controlsVisible = false
+    @State private var showPlaybackSettings = false
     @State private var controlsHideTask: Task<Void, Never>? = nil
     private let controlsHideDelay: Double = 4
     /// User-forced landscape, independent of the device's physical rotation lock.
@@ -104,49 +88,11 @@ public struct TOSPlayerView: View {
     private func showControls() {
         controlsHideTask?.cancel()
         withAnimation(.easeInOut(duration: 0.2)) { controlsVisible = true }
+        guard !showPlaybackSettings else { return }
         controlsHideTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(controlsHideDelay))
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !showPlaybackSettings else { return }
             withAnimation(.easeInOut(duration: 0.3)) { controlsVisible = false }
-        }
-    }
-
-    // MARK: - Brightness/volume gesture (#19)
-    //
-    // Left half of the screen adjusts brightness (UIScreen.main.brightness — a
-    // direct, app-settable property, no special API needed); right half adjusts
-    // system volume (via SystemVolumeControl's hidden MPVolumeView, the only
-    // sanctioned mechanism). Both are relative to a value captured once per
-    // gesture (brightnessDragStart/volumeDragStart) so a drag adjusts from
-    // wherever the value currently is, rather than snapping to an absolute
-    // position derived from touch coordinates.
-    private func handleVerticalDrag(isLeftHalf: Bool, translationY: CGFloat, viewHeight: CGFloat) {
-        if isLeftHalf {
-            let start = brightnessDragStart ?? Float(UIScreen.main.brightness)
-            if brightnessDragStart == nil { brightnessDragStart = start }
-            let newValue = GestureAdjustmentInfo.adjustedValue(
-                start: start, translationY: translationY, viewHeight: viewHeight)
-            UIScreen.main.brightness = CGFloat(newValue)
-            gestureHUD = GestureAdjustmentInfo(kind: .brightness, value: newValue)
-        } else {
-            let start = volumeDragStart ?? AVAudioSession.sharedInstance().outputVolume
-            if volumeDragStart == nil { volumeDragStart = start }
-            let newValue = GestureAdjustmentInfo.adjustedValue(
-                start: start, translationY: translationY, viewHeight: viewHeight)
-            pendingVolume = newValue
-            gestureHUD = GestureAdjustmentInfo(kind: .volume, value: newValue)
-        }
-        hudDismissTask?.cancel()
-    }
-
-    private func endVerticalDrag() {
-        brightnessDragStart = nil
-        volumeDragStart = nil
-        hudDismissTask?.cancel()
-        hudDismissTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(0.6))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.2)) { gestureHUD = nil }
         }
     }
     #endif
@@ -288,42 +234,9 @@ public struct TOSPlayerView: View {
                     #endif
 
                     #if os(iOS)
-                    // MARK: Swipe-left/right navigation overlay (iOS only)
-                    // Mirrors PlayerSwipeGestureOverlay's left/right behaviour for the
-                    // AVPlayer pipeline. Restricted to the top portion of the screen so
-                    // YouTube's own bottom scrubber/control-bar drags are unaffected.
-                    TOSSwipeNavigationOverlay(
-                        onSwipeLeft: { vm.playNext() },
-                        onSwipeRight: { vm.playPrevious() },
-                        onVerticalDragChanged: { isLeftHalf, translationY, viewHeight in
-                            handleVerticalDrag(
-                                isLeftHalf: isLeftHalf, translationY: translationY, viewHeight: viewHeight)
-                        },
-                        onVerticalDragEnded: {
-                            endVerticalDrag()
-                        },
-                        onEdgeSwipeExit: {
-                            // #328: distinct from the back button's minimize() — this
-                            // matches the mini-player's ✕ (tosState.stop()), fully
-                            // ending playback rather than continuing it in the background.
-                            tosState.stop()
-                        }
-                    )
-                    .ignoresSafeArea()
-                    .accessibilityHidden(true)
-
-                    // MARK: Brightness/volume adjustment HUD (#19)
-                    if let gestureHUD {
-                        GestureAdjustmentHUD(info: gestureHUD)
-                            .transition(.opacity)
-                    }
-
-                    // MARK: Hidden system-volume control (#19) — see SystemVolumeControl's
-                    // doc comment for why this indirection through a real MPVolumeView is
-                    // the only way to change the device's volume from an app.
-                    SystemVolumeControl(pendingVolume: $pendingVolume)
-                        .frame(width: 0, height: 0)
-                        .accessibilityHidden(true)
+                    // The video frame owns all touch gestures. Keep the native
+                    // volume fallback and the app's own controls above it.
+                    VideoVolumeOverlay(volume: vm.gestures.volume)
 
                     if vm.captionSession.translationState == .live {
                         DeviceCaptionOverlay(session: vm.captionSession)
@@ -426,10 +339,11 @@ public struct TOSPlayerView: View {
                 // in showControls() then fades them out. Subsequent reveals happen via
                 // the embedded player's surface-tap message or on videoId change.
                 showControls()
+                if vm.isReady { vm.gestures.configure(webView: vm.webView, run: vm.eval) }
                 UIDevice.current.beginGeneratingDeviceOrientationNotifications()
                 let physicallyLandscape = UIDevice.current.orientation.isLandscape
                 OrientationManager.shared.playerIsActive =
-                    isLandscapeLocked || store.settings.landscapeAlwaysPlay || physicallyLandscape
+                    isLandscapeLocked || vm.gestures.wide || store.settings.landscapeAlwaysPlay || physicallyLandscape
                 #endif
             }
             // Pause the embedded <video> element when this view leaves the hierarchy.
@@ -450,6 +364,7 @@ public struct TOSPlayerView: View {
             .onDisappear {
                 #if os(iOS)
                 controlsHideTask?.cancel()
+                vm.eval("cancelGesture", "window.__smartTubeCancelGestures?.();")
                 UIDevice.current.endGeneratingDeviceOrientationNotifications()
                 OrientationManager.shared.playerIsActive = false
                 // On iOS, only pause when fully stopped — not when minimizing to mini-player.
@@ -516,7 +431,18 @@ public struct TOSPlayerView: View {
                 onFallback()
             }
             #if os(iOS)
+            .onChange(of: VideoGestureSettings.shared.options) { _, _ in
+                if vm.isReady { vm.gestures.configure(webView: vm.webView, run: vm.eval) }
+            }
+            .onChange(of: vm.gestures.wide) { _, wide in
+                OrientationManager.shared.playerIsActive =
+                    wide || isLandscapeLocked || store.settings.landscapeAlwaysPlay || UIDevice.current.orientation.isLandscape
+            }
+            .onChange(of: showPlaybackSettings) { _, _ in
+                showControls()
+            }
             .onChange(of: vm.surfaceTapRevision) { _, _ in
+                guard !showPlaybackSettings else { return }
                 if vm.surfaceTapControlsVisible {
                     showControls()
                 } else {
@@ -524,10 +450,13 @@ public struct TOSPlayerView: View {
                     withAnimation(.easeInOut(duration: 0.2)) { controlsVisible = false }
                 }
             }
-            // Show controls briefly whenever a new video loads via swipe navigation
+            // Show controls briefly whenever a new video loads via navigation
             // (tosState.vm is replaced by TOSPlayerStateStore.play). Without this the
             // controls stay hidden if the user swiped while they were already hidden.
-            .onChange(of: vm.videoId) { _, _ in showControls() }
+            .onChange(of: vm.videoId) { _, _ in
+                showPlaybackSettings = false
+                showControls()
+            }
             // Keep landscape advertised to UIKit in sync with physical rotation, the
             // shared "Landscape Always Play" setting, and the lock button — mirrors
             // PlayerView+Lifecycle.swift's identical orientation-sync modifiers.
@@ -535,16 +464,19 @@ public struct TOSPlayerView: View {
                 let orientation = UIDevice.current.orientation
                 guard orientation.isValidInterfaceOrientation else { return }
                 OrientationManager.shared.playerIsActive =
-                    isLandscapeLocked || store.settings.landscapeAlwaysPlay || orientation.isLandscape
+                    isLandscapeLocked || vm.gestures.wide || store.settings.landscapeAlwaysPlay || orientation.isLandscape
             }
             .onChange(of: store.settings.landscapeAlwaysPlay) { _, alwaysLandscape in
-                OrientationManager.shared.playerIsActive = isLandscapeLocked || alwaysLandscape
+                OrientationManager.shared.playerIsActive = isLandscapeLocked || vm.gestures.wide || alwaysLandscape
             }
             .onChange(of: isLandscapeLocked) { _, isLocked in
-                OrientationManager.shared.playerIsActive = isLocked || store.settings.landscapeAlwaysPlay
+                OrientationManager.shared.playerIsActive = isLocked || vm.gestures.wide || store.settings.landscapeAlwaysPlay
             }
             .onChange(of: scenePhase) { _, phase in
-                guard phase == .active else { return }
+                guard phase == .active else {
+                    vm.eval("cancelGesture", "window.__smartTubeCancelGestures?.();")
+                    return
+                }
                 vm.handleForeground()
             }
             #endif
@@ -577,7 +509,7 @@ public struct TOSPlayerView: View {
             // Tighter spacing/padding than usual (4pt gaps, 9pt circle padding) —
             // with 4 items in this row (back, speed, more, lock) the wider defaults
             // pushed far enough right to crowd into the IFrame's own native
-            // top-right icons (volume/CC/settings gear), especially on narrower
+            // top-right icons (volume/CC), especially on narrower
             // screens. This keeps the whole cluster more compact so there's a
             // visible gap before YouTube's own controls start.
             HStack(spacing: 4) {
@@ -619,7 +551,11 @@ public struct TOSPlayerView: View {
                 }
                 .accessibilityIdentifier("tosPlayer.landscapeLockButton")
 
-                Spacer()
+                Spacer(minLength: 0)
+                if UIDevice.current.userInterfaceIdiom == .pad {
+                    TOSPlaybackSettingsButton(vm: vm, isPresented: $showPlaybackSettings)
+                        .padding(.trailing, 8)
+                }
             }
             .padding(.top, 8)
             .padding(.leading, 16)
@@ -627,10 +563,7 @@ public struct TOSPlayerView: View {
             // Skip ±seconds + prev/next — a second row rather than crowding them into
             // the row above (already at 4 items, see its own comment), and kept in the
             // upper portion of the screen so it can never overlap YouTube's own bottom
-            // scrubber/controls (#140, #141). The underlying seek/navigation logic
-            // already existed (double-tap-seek via the standard player's seekRelative
-            // pattern, and playNext()/playPrevious() already backing the swipe gesture
-            // below) — these are just a discoverable, tappable equivalent.
+            // scrubber/controls. Previous and next remain available during playback.
             HStack(spacing: 24) {
                 secondaryControlButton(symbol: "gobackward.\(store.settings.seekBackSeconds)") {
                     vm.seekRelative(-Double(store.settings.seekBackSeconds))
@@ -700,19 +633,20 @@ public struct TOSPlayerView: View {
     }
     #endif
 
-    /// Transferred from PlayerView+PickerOverlays.speedPickerOverlay — same source of
-    /// truth (`AppSettings.availableSpeeds` / `store.settings.playbackSpeed`) and the
-    /// same JS-bridge call (`vm.setPlaybackRate`). The displayed speed is
-    /// `store.settings.playbackSpeed` (the user's selection) — `stateDetectionJS` has
-    /// no `ratechange` listener, so there is no live rate to read back from the player.
+    // A speed selected by a hold applies to this video only, including rates above 2×.
     private func speedButton(vm: TOSPlayerViewModel) -> some View {
-        Menu {
+        #if os(iOS)
+        let speedNow = vm.gestures.rate ?? store.settings.playbackSpeed
+        #else
+        let speedNow = store.settings.playbackSpeed
+        #endif
+        return Menu {
             ForEach(AppSettings.availableSpeeds, id: \.self) { speed in
                 Button {
                     store.settings.playbackSpeed = speed
                     vm.setPlaybackRate(speed)
                 } label: {
-                    if abs(store.settings.playbackSpeed - speed) < 0.01 {
+                    if abs(speedNow - speed) < 0.01 {
                         Label(speedLabel(for: speed), systemImage: "checkmark")
                     } else {
                         Text(speedLabel(for: speed))
@@ -720,7 +654,7 @@ public struct TOSPlayerView: View {
                 }
             }
         } label: {
-            Text(speedLabel(for: store.settings.playbackSpeed))
+            Text(speedLabel(for: speedNow))
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 11)
@@ -734,7 +668,7 @@ public struct TOSPlayerView: View {
     }
 
     private func speedLabel(for speed: Double) -> String {
-        speed == 1.0 ? "正常 (1×)" : String(format: "%.2g\u{d7}", speed)
+        speed == 1.0 ? "正常 (1×)" : String(format: "%.3g\u{d7}", speed)
     }
 
     // MARK: - More menu (Like/Dislike, Sleep Timer, Share, Comments)
@@ -752,6 +686,10 @@ public struct TOSPlayerView: View {
     //                     CommentRowView (PlayerView+AuxViews.swift).
     private func moreButton(vm: TOSPlayerViewModel) -> some View {
         Menu {
+            #if os(iOS)
+            if UIDevice.current.userInterfaceIdiom != .pad { VideoGestureParameters() }
+            Button("停止播放") { tosState.stop() }
+            #endif
             if authService.isSignedIn {
                 Button {
                     vm.like()

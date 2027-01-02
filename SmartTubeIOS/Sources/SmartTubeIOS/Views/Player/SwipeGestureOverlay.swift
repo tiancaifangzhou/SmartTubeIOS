@@ -7,25 +7,11 @@ import UIKit
 // MARK: - SwipeGestureOverlay
 
 #if os(iOS)
-/// A transparent UIKit view whose pan/tap gesture recognizers are mirrored onto
-/// the window, so they fire *alongside* — not instead of — touches delivered to
-/// the WKWebView below. This lets YouTube's native `controls=1` chrome (play/pause,
-/// volume, CC, settings gear, etc.) remain tappable while swipe up/down still
-/// drives Shorts navigation and a tap still toggles `shortsOverlay`.
-///
-/// - `hitTest` always returns `nil`, so this view itself never intercepts a
-///   touch — the WKWebView underneath becomes the hit-tested view.
-/// - `didMoveToWindow` re-homes the recognizers onto the window (an ancestor of
-///   both this view and the WKWebView), which is required for them to receive
-///   touches that hit-test to a sibling view.
-/// - The `shouldRecognizeSimultaneouslyWith` delegate returns `true` so these
-///   window-level recognizers don't block WKWebView's own touch handling.
-/// - `require(toFail:)` keeps the tap from firing until a vertical pan is ruled out.
+/// Shorts navigation owns vertical swipes starting in the middle third only.
+/// Taps, horizontal drags and both side strips belong to VideoTouchGestures.js.
 struct SwipeGestureOverlay: UIViewRepresentable {
     var onSwipeUp: () -> Void
     var onSwipeDown: () -> Void
-    var onTap: (CGPoint) -> Void
-    var onTwoFingerTap: () -> Void = {}
     var onPanChanged: ((CGFloat) -> Void)?
     var onSwipeCancelled: (() -> Void)?
 
@@ -39,19 +25,8 @@ struct SwipeGestureOverlay: UIViewRepresentable {
         pan.cancelsTouchesInView = false
         pan.delegate = context.coordinator
 
-        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
-        tap.cancelsTouchesInView = false
-        tap.delegate = context.coordinator
-        tap.require(toFail: pan)
-
-        let twoFingerTap = UITapGestureRecognizer(
-            target: context.coordinator,
-            action: #selector(Coordinator.handleTwoFingerTap))
-        twoFingerTap.numberOfTouchesRequired = 2
-        twoFingerTap.cancelsTouchesInView = false
-        twoFingerTap.delegate = context.coordinator
-
-        view.managedGestureRecognizers = [pan, tap, twoFingerTap]
+        pan.maximumNumberOfTouches = 1
+        view.managedGestureRecognizers = [pan]
         return view
     }
 
@@ -72,6 +47,18 @@ struct SwipeGestureOverlay: UIViewRepresentable {
             true
         }
 
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let view = gestureRecognizer.view, view.bounds.width > 0 else { return false }
+            let x = touch.location(in: view).x / view.bounds.width
+            return x >= 1.0 / 3.0 && x <= 2.0 / 3.0
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            let delta = pan.translation(in: pan.view)
+            return abs(delta.y) > abs(delta.x)
+        }
+
         @MainActor @objc func handlePan(_ gr: UIPanGestureRecognizer) {
             let t = gr.translation(in: gr.view)
             switch gr.state {
@@ -89,13 +76,6 @@ struct SwipeGestureOverlay: UIViewRepresentable {
                 break
             }
         }
-
-        @MainActor @objc func handleTap(_ gr: UITapGestureRecognizer) {
-            // location(in: nil) returns window coordinates, same space as
-            // UIScreen.main.bounds — used by the caller to distinguish tap zones.
-            parent.onTap(gr.location(in: nil))
-        }
-        @MainActor @objc func handleTwoFingerTap() { parent.onTwoFingerTap() }
     }
 }
 

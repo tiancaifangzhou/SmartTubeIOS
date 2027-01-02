@@ -5,17 +5,17 @@ import SmartTubeIOSCore
 
 private let tosLog = Logger(subsystem: "com.void.smarttube.app", category: "TOSPlayer")
 
-// MARK: - Navigation (swipe left/right)
+// MARK: - Navigation (previous/next buttons)
 //
-// Backs TOSSwipeNavigationOverlay. `relatedVideos` is populated from the "ready"
+// Backs the previous/next buttons. `relatedVideos` is populated from the "ready"
 // bridge message (see TOSPlayerViewModel+WebBridge.swift) using the same
 // cache-first/stale-revalidate/full-miss pattern as fetchSponsorSegments()
 // (TOSPlayerViewModel+SponsorBlock.swift).
 //
 // Navigation priority:
 //   1. CurrentQueue playlist  — playlistId == CurrentQueueStore.playlistID
-//      Swipe-left  → next queue item (wraps to index 0 at end)
-//      Swipe-right → previous queue item (wraps to last at start)
+//      Next     → next queue item (wraps to index 0 at end)
+//      Previous → previous queue item (wraps to last at start)
 //   2. Suggestions (relatedVideos) — all other cases
 //      seenVideoIds filters already-watched videos to avoid loop-back.
 

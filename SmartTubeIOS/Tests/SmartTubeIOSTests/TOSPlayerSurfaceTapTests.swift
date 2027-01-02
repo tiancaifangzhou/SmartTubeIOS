@@ -25,13 +25,13 @@ struct TOSPlayerSurfaceTapTests {
         #expect(js.evaluateScript("downstreamCalls")?.toInt32() == 0)
     }
 
-    @Test("Touch taps cancel delivery to the embed and suppress synthesized clicks")
-    func touchTap() throws {
+    @Test("Touch input belongs to VideoTouchGestures.js")
+    func touchInputHasOneOwner() throws {
         let js = try context()
-        js.evaluateScript("fire('touchstart', video); var end = fire('touchend', video);")
-        #expect(js.evaluateScript("end.defaultPrevented && end.stopped")?.toBool() == true)
-        #expect(js.evaluateScript("messages.length")?.toInt32() == 1)
-        #expect(js.evaluateScript("video.paused")?.toBool() == false)
+        #expect(js.evaluateScript("Object.keys(listeners).join(',')")?.toString() == "click")
+        js.evaluateScript("listeners.click({button: 0, pointerType: 'touch', target: video})")
+        #expect(js.exception == nil)
+        #expect(js.evaluateScript("messages.length")?.toInt32() == 0)
     }
 
     @Test("Actual controls remain interactive", arguments: ["playButton", "scrubber", "menu", "link", "replay"])
@@ -45,37 +45,6 @@ struct TOSPlayerSurfaceTapTests {
             js.evaluateScript("fire('click', video);")
             #expect(js.evaluateScript("video.paused")?.toBool() == true)
         }
-    }
-
-    @Test("Drags returning to their origin and cancelled touches are not taps")
-    func dragsAndCancellation() throws {
-        let js = try context()
-        js.evaluateScript(
-            """
-            fire('touchstart', video);
-            fire('touchmove', video, 90);
-            fire('touchmove', video, 0);
-            var dragEnd = fire('touchend', video);
-            fire('touchstart', video);
-            fire('touchcancel', video);
-            var cancelledEnd = fire('touchend', video);
-            """)
-        #expect(js.evaluateScript("messages.length")?.toInt32() == 0)
-        #expect(js.evaluateScript("dragEnd.defaultPrevented || cancelledEnd.defaultPrevented")?.toBool() == false)
-    }
-
-    @Test("Multitouch and non-cancellable touch events pass through")
-    func multipleTouches() throws {
-        let js = try context()
-        js.evaluateScript(
-            """
-            fire('touchstart', video);
-            fire('touchstart', video, 0, 2);
-            fire('touchend', video);
-            fire('touchstart', video);
-            fire('touchend', video, 0, 1, false);
-            """)
-        #expect(js.evaluateScript("messages.length")?.toInt32() == 0)
     }
 
     @Test(

@@ -25,15 +25,26 @@ final class EmbedCaptionSession {
     }
 
     let translatedCaptions = CaptionsManager()
-    @ObservationIgnored var originalCode = ""
-    @ObservationIgnored var hasLiveLines = false
+    private let originalCaptions = CaptionsManager()
+    @ObservationIgnored private var originalCode = ""
+    @ObservationIgnored private var hasLiveLine = false
     var liveSource = ""
     var liveText = ""
     var liveStatus = "等待原文字幕"
     var liveOutput = ""
 
-    func updateLiveText(_ text: String, source: String) {
-        if source != liveSource || text.isEmpty { liveOutput = "" }
+    func receiveLine(_ text: String, source: String, time: TimeInterval) {
+        // A single transient DOM cue does not guarantee continuous captions.
+        hasLiveLine = !text.isEmpty
+        if !hasLiveLine, !originalCode.isEmpty {
+            updateOriginal(at: time)
+        } else {
+            updateLiveText(text, source: source)
+        }
+    }
+
+    private func updateLiveText(_ text: String, source: String) {
+        if source != liveSource || text.isEmpty || !text.hasPrefix(liveText) { liveOutput = "" }
         liveSource = source
         liveText = text
         if !text.isEmpty, source.hasPrefix("zh") || source.hasPrefix("yue") || source.hasPrefix("cmn") {
@@ -48,24 +59,49 @@ final class EmbedCaptionSession {
     var translationRequest = 0
     var automatic = false
 
-    func updatePlayhead(_ time: TimeInterval) {
+    func installOriginal(_ cues: [CaptionCue], code: String, time: TimeInterval) {
+        originalCode = code
+        originalCaptions.captionCues = cues
+        updateOriginal(at: time)
+    }
+
+    private func updateOriginal(at time: TimeInterval) {
+        guard translationState == .live, !originalCode.isEmpty, !hasLiveLine else { return }
+        originalCaptions.updateCaptionCue(for: time)
+        updateLiveText(originalCaptions.currentCaptionCue?.text ?? "", source: originalCode)
+    }
+
+    /// Returns true just once, when a cue is actually ready to replace the source.
+    /// A partial file or a gap at the resume position must not turn off working CC.
+    func updatePlayhead(_ time: TimeInterval) -> Bool {
         if translationState == .overlay {
             translatedCaptions.updateCaptionCue(for: time)
-        } else if translationState == .live, !originalCode.isEmpty, !hasLiveLines {
-            translatedCaptions.updateCaptionCue(for: time)
-            updateLiveText(translatedCaptions.currentCaptionCue?.text ?? "", source: originalCode)
+            return false
         }
+        guard translationState == .live || translationState == .loading else { return false }
+        if !translatedCaptions.captionCues.isEmpty {
+            translatedCaptions.updateCaptionCue(for: time)
+            if translatedCaptions.currentCaptionCue != nil {
+                translationState = .overlay
+                originalCaptions.reset()
+                liveOutput = ""
+                return true
+            }
+        }
+        updateOriginal(at: time)
+        return false
     }
 
     func reset() {
         originalCode = ""
-        hasLiveLines = false
+        hasLiveLine = false
         liveText = ""
         liveOutput = ""
         liveSource = ""
         liveStatus = "等待原文字幕"
         translationRequest += 1
         translationTask?.cancel()
+        originalCaptions.reset()
         translatedCaptions.reset()
         translationState = .off
         translationCode = ""
@@ -104,6 +140,12 @@ extension EmbedCaptionPlayer {
         }
     }
 
+    func updateCaptions(at time: TimeInterval) {
+        if captionSession.updatePlayhead(time) {
+            eval("clearOriginalCaptions", "window.__smartTubeCaptions?.('', \(captionSession.translationRequest));")
+        }
+    }
+
     func startDeviceTranslation() {
         captionSession.reset()
         captionSession.translationCode = "zh-Hans"
@@ -125,10 +167,9 @@ extension EmbedCaptionPlayer {
             guard json["request"] as? Int == captionSession.translationRequest,
                 captionSession.translationState == .live, let line = json["line"] as? String
             else { return }
-            if !line.isEmpty { captionSession.hasLiveLines = true }
-            guard captionSession.hasLiveLines else { return }
             let source = json["source"] as? String ?? ""
-            captionSession.updateLiveText(String(line.prefix(1000)), source: Self.validLanguage(source) ? source : "")
+            captionSession.receiveLine(
+                String(line.prefix(1000)), source: Self.validLanguage(source) ? source : "", time: currentTime)
         case "captionResult":
             guard json["request"] as? Int == captionSession.translationRequest,
                 captionSession.translationState == .loading
@@ -197,22 +238,17 @@ extension EmbedCaptionPlayer {
                 }
                 // Original timed text is another source for Apple Translation on
                 // embeds that paint subtitles without exposing any DOM spans.
-                guard !self.captionSession.hasLiveLines, let original,
+                guard let original,
                     let lines = try? await parser.fetchCues(from: original.baseURL),
                     !Task.isCancelled, self.captionSession.translationRequest == request,
-                    !self.captionSession.hasLiveLines, !lines.isEmpty
+                    self.captionSession.translationState == .live, !lines.isEmpty
                 else { return }
-                self.captionSession.originalCode = original.languageCode
-                self.captionSession.translatedCaptions.captionCues = lines
-                self.captionSession.updatePlayhead(self.currentTime)
+                self.captionSession.installOriginal(lines, code: original.languageCode, time: self.currentTime)
                 return
             }
-            // Do not superimpose a source-language caption on the translated cue.
-            self.eval("clearOriginalCaptions", "window.__smartTubeCaptions?.('', \(request));")
             self.captionSession.translatedCaptions.captionCues = cues
-            self.captionSession.translatedCaptions.updateCaptionCue(for: self.currentTime)
             self.captionSession.translationCode = applied
-            self.captionSession.translationState = .overlay
+            self.updateCaptions(at: self.currentTime)
         }
     }
 }
@@ -238,7 +274,7 @@ struct TOSCaptionMenu: View {
             }
             if vm.captionSession.translationState == .live {
                 Text(vm.captionSession.liveStatus)
-                if vm.captionSession.liveText.isEmpty { Text("没有原文时，请在齿轮菜单选择原字幕") }
+                if vm.captionSession.liveText.isEmpty { Text("尚未读到原文，可重试“自动中文字幕”") }
             }
             Button("关闭字幕") { vm.selectTranslation("") }
             if vm.captionSession.translationState == .unavailable {

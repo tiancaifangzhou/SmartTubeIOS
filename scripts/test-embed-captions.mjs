@@ -1,4 +1,4 @@
-// Run with node --test scripts/test-embed-captions.mjs. Exercise the actual WKUserScript
+// Run with node scripts/test-embed-captions.mjs. Exercise the actual WKUserScript
 // against a fake embed without loading a video or contacting YouTube.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,17 +7,18 @@ import { runInNewContext } from 'node:vm';
 const source = readFileSync(new URL('../SmartTubeIOS/Sources/SmartTubeIOS/Views/Player/TOSCaptionScript.swift',
     import.meta.url), 'utf8').split('#"""')[1].split('"""#')[0];
 
-function embed({ reject = false, empty = false, disabled = false, extra = [], rendered = '你好' } = {}) {
+function embed({ reject = false, empty = false, disabled = false, extra = [], rendered = '你好',
+    initial = {}, resources = [], respond, raw = true, list = true, textTracks = [] } = {}) {
     const messages = [], requests = [], changes = [];
     const track = {languageCode: 'en', kind: 'asr', isTranslatable: true,
         baseUrl: 'https://www.youtube.com/api/timedtext?lang=en&kind=asr&sig=A%2BB&fmt=srv3'};
-    let click, tick, active = {};
+    let click, tick, active = initial;
     const player = {
         isSubtitlesOn: () => !disabled,
         getPlayerResponse: () => ({captions: {playerCaptionsTracklistRenderer: {
-            captionTracks: [track, ...extra], translationLanguages: [{languageCode: 'ja', languageName: {simpleText: '日语'}}]
+            captionTracks: raw ? [track, ...extra] : [], translationLanguages: [{languageCode: 'ja', languageName: {simpleText: '日语'}}]
         }}}),
-        getOption: (_, key) => key === 'track' ? active : key === 'tracklist' ? [track] : null,
+        getOption: (_, key) => key === 'track' ? active : key === 'tracklist' && list ? [track] : null,
         setOption(_, key, value) {
             changes.push(value);
             if (reject || (value.translationLanguage && !active.languageCode)) return;
@@ -28,10 +29,12 @@ function embed({ reject = false, empty = false, disabled = false, extra = [], re
     runInNewContext(source, {window, URL, AbortSignal, location: new URL('https://www.youtube.com/embed/abc'),
         document: {getElementById: () => player, addEventListener: (_, fn) => { click = fn; },
             querySelectorAll: selector => selector === '.ytp-caption-segment' ? [{textContent: rendered}] : [],
-            querySelector: () => null},
+            querySelector: s => s === 'video' ? {textTracks, currentTime: 2588} : null},
+        performance: {getEntriesByType: () => resources.map(name => ({name}))},
         setInterval: (fn, ms) => { if (ms === 250) tick = fn; return ms; },
         clearInterval: ms => { if (ms === 250) tick = null; }, setTimeout: fn => fn(), fetch: async url => {
             requests.push(url.href);
+            if (respond) return respond(url);
             return {ok: true, text: async () => empty ? '' : 'WEBVTT\n\n00:00.000 --> 00:02.000\n你好'};
         }});
     return {messages, requests, changes, select: window.__smartTubeCaptions,
@@ -51,15 +54,25 @@ test('gear menu only routes language taps in auto-translate context', () => {
     assert.equal(e.messages.at(-1).code, 'ja');
 });
 
-test('selects a source from Off before applying translation', async () => {
-    const e = embed();
-    e.select('zh-Hans', 1);
+test('non-Chinese languages still use the player translator from Off', async () => {
+    const e = embed({rendered: 'こんにちは'});
+    e.select('ja', 1);
     await settle();
     assert.equal(e.changes[0].languageCode, 'en');
     assert.equal(e.changes[0].translationLanguage, undefined);
-    assert.equal(e.changes[1].translationLanguage.languageCode, 'zh-Hans');
+    assert.equal(e.changes[1].translationLanguage.languageCode, 'ja');
     assert.equal(e.messages.at(-1).enabled, true);
     assert.equal(e.requests.length, 0);
+});
+
+test('manual simplified Chinese from Off starts the source and loads translated cues separately', async () => {
+    const e = embed({rendered: ''});
+    e.select('zh-Hans', 1);
+    await settle();
+    assert.deepEqual(e.changes.map(t => t.languageCode), ['en']);
+    assert.ok(e.changes.every(t => !t.translationLanguage));
+    assert.equal(e.messages[0].sourceOnly, true);
+    assert.match(e.messages.at(-1).vtt, /你好/);
 });
 
 test('rejected selection falls back to signed timed text, empty results never claim success', async () => {
@@ -141,5 +154,132 @@ test('separately downloaded Chinese text can supersede the live source', async (
     e.select('zh-Hans', 8, true);
     await settle();
     assert.equal(e.messages[0].sourceOnly, true);
+    assert.match(e.messages.at(-1).vtt, /你好/);
+});
+
+test('manual simplified Chinese never replaces the only working source with an empty translation', async () => {
+    const e = embed({empty: true, rendered: 'source', initial: {languageCode:'en'}});
+    e.select('zh-Hans', 20);
+    await settle();
+    assert.deepEqual(e.changes, []);
+    assert.ok(e.messages.some(m => m.sourceOnly));
+    e.show('still here');
+    assert.equal(e.messages.at(-1).line, 'still here');
+});
+
+test('gear already reports Chinese but there are no translated cues', async () => {
+    const e = embed({empty: true, rendered: '', initial: {
+        languageCode: 'en', translationLanguage: {languageCode:'zh-Hans'}}});
+    e.select('zh-Hans', 21);
+    await settle();
+    assert.equal(e.changes.at(-1)?.languageCode, 'en');
+    assert.equal(e.changes.at(-1)?.translationLanguage, undefined);
+    assert.equal(e.messages[0].sourceOnly, true);
+});
+
+test('a working Chinese translation selected from the gear is left alone', async () => {
+    const e = embed({initial: {languageCode:'en', translationLanguage:{languageCode:'zh-Hans'}}});
+    e.select('zh-Hans', 22);
+    await settle();
+    assert.deepEqual(e.changes, []);
+    assert.equal(e.messages.at(-1).enabled, true);
+});
+
+test('player session caption URL recovers empty metadata response at 43:08, ignoring unrelated requests', async () => {
+    const good = 'https://www.youtube.com/api/timedtext?v=abc&lang=en&kind=asr&sig=B%2BC&fmt=json3';
+    const resources = [good, good.replace('abc', 'other'), good.replace('en&', 'fr&'),
+        good.replace('www.youtube.com', 'invalid.example'), good.replace('asr', 'other')];
+    const e = embed({rendered: 'source', resources, respond: url => ({ok: true,
+        text: async () => url.searchParams.get('v') === 'abc' ? 'WEBVTT\n\n00:43:08.000 --> 00:43:10.000\n测试' : ''})});
+    e.select('zh-Hans', 23, true);
+    await settle();
+    assert.ok(e.requests.includes(good.replace('fmt=json3', 'fmt=vtt&tlang=zh-Hans')));
+    assert.ok(e.requests.every(u => u.includes('sig=A%2BB') || u === good.replace('fmt=json3', 'fmt=vtt&tlang=zh-Hans')));
+    assert.match(e.messages.at(-1).vtt, /00:43:08.000.*\n测试/);
+});
+
+test('tracklist works without raw player metadata', async () => {
+    const e = embed({raw: false, rendered: 'source'});
+    e.select('zh-Hans', 24, true);
+    await settle();
+    assert.match(e.messages.at(-1).vtt, /你好/);
+});
+
+test('WebKit hidden active caption cues can feed device translation', async () => {
+    const e = embed({rendered: '', empty: true, textTracks: [
+        {kind:'metadata',mode:'hidden',activeCues:[{text:'ignore'}]},
+        {kind:'subtitles',mode:'hidden',activeCues:[{text:'active subtitle'}]}
+    ]});
+    e.select('zh-Hans', 25, true);
+    await settle();
+    e.show('');
+    assert.equal(e.messages.at(-1).line, 'active subtitle');
+});
+
+test('turning Off during a pending network response prevents a stale overlay', async () => {
+    let finish;
+    const e = embed({respond: () => new Promise(resolve => { finish = resolve; })});
+    e.select('zh-Hans', 26, true);
+    await settle();
+    e.select('', 27);
+    finish({ok: true, text: async () => 'WEBVTT\n\n00:43:08.000 --> 00:43:10.000\n迟到的字幕'});
+    await settle();
+    assert.deepEqual(e.messages.map(m => m.sourceOnly), [true]);
+    assert.equal(e.changes.at(-1).languageCode, undefined);
+});
+
+test('a later source request can recover from a network error without resetting CC', async () => {
+    const resources = [];
+    const e = embed({resources, respond: url => {
+        if (!url.searchParams.has('v')) {
+            resources.push('https://www.youtube.com/api/timedtext?v=abc&lang=en&kind=asr&fmt=srv3');
+            throw new Error('unavailable');
+        }
+        return {ok:true, text: async () => 'WEBVTT\n\n00:43:08.000 --> 00:43:10.000\n已恢复'};
+    }});
+    e.select('zh-Hans', 28, true);
+    await settle();
+    assert.equal(e.requests.length, 2);
+    assert.match(e.messages.at(-1).vtt, /已恢复/);
+    assert.deepEqual(e.changes.map(t => t.languageCode), ['en']);
+});
+
+test('an embed without track metadata can use its current video caption request', async () => {
+    const resources = ['https://www.youtube.com/api/timedtext?v=abc&lang=en&kind=asr&fmt=json3',
+        'https://www.youtube.com/api/timedtext?v=other&lang=fr&fmt=json3'];
+    const e = embed({raw: false, list: false, resources, rendered: 'source'});
+    e.select('zh-Hans', 29, true);
+    await settle();
+    assert.equal(e.messages[0].sourceOnly, true);
+    assert.equal(e.requests.length, 1);
+    assert.match(e.requests[0], /v=abc&lang=en&kind=asr&fmt=vtt&tlang=zh-Hans/);
+    assert.match(e.messages.at(-1).vtt, /你好/);
+});
+
+test('a stale Chinese preference cannot make an English source skip translation', async () => {
+    const e = embed({initial: {languageCode: 'zh-Hans'}, reject: true, rendered: '', empty: true});
+    e.select('zh-Hans', 30, true);
+    await settle();
+    e.show('source');
+    assert.equal(e.messages.at(-1).source, 'en');
+});
+
+test('an empty caption list never borrows another video or an external track', async () => {
+    const resources = ['https://www.youtube.com/api/timedtext?v=other&lang=en',
+        'https://example.com/api/timedtext?v=abc&lang=en'];
+    const e = embed({raw: false, list: false, resources, rendered: ''});
+    e.select('zh-Hans', 31, true);
+    await settle();
+    assert.equal(e.requests.length, 0);
+    assert.equal(e.messages.at(-1).enabled, undefined);
+});
+
+test('original Chinese from the current video is loaded directly without translation when metadata is absent', async () => {
+    const resources = ['https://www.youtube.com/api/timedtext?v=abc&lang=zh-Hant&fmt=json3'];
+    const e = embed({raw: false, list: false, resources, rendered: '', reject: true});
+    e.select('zh-Hans', 32, true);
+    await settle();
+    assert.deepEqual(e.requests, ['https://www.youtube.com/api/timedtext?v=abc&lang=zh-Hant&fmt=vtt']);
+    assert.equal(e.messages.at(-1).code, 'zh-Hant');
     assert.match(e.messages.at(-1).vtt, /你好/);
 });

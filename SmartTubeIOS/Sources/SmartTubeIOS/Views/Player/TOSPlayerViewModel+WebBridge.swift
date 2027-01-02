@@ -33,6 +33,10 @@ extension TOSPlayerViewModel {
 
         switch type {
         #if os(iOS)
+        case "playbackQuality":
+            playbackQuality.receive(json, frame: frameInfo, videoID: videoId)
+        case "videoGesture":
+            gestures.receive(json, frame: frameInfo, videoID: videoId)
         case "captionLanguages", "captionChoice", "captionResult", "captionLine":
             handleCaptionMessage(json, frame: frameInfo)
         #endif
@@ -73,7 +77,10 @@ extension TOSPlayerViewModel {
                 )
             }
             #if os(iOS)
-            if !isReady { selectTranslation("zh-Hans", automatic: true) }
+            if !isReady {
+                gestures.configure(webView: webView, run: eval)
+                selectTranslation("zh-Hans", automatic: true)
+            }
             #endif
             isReady = true
             let readyDuration = (json["duration"] as? Double) ?? 0
@@ -193,7 +200,7 @@ extension TOSPlayerViewModel {
             let s = (json["state"] as? Int) ?? 999
             currentTime = t
             #if os(iOS)
-            captionSession.updatePlayhead(t)
+            updateCaptions(at: t)
             #endif
             // "ready" fires on the very first poll, before video.duration has
             // necessarily loaded (the video starts muted for autoplay-policy

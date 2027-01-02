@@ -1,4 +1,5 @@
 #if os(iOS)
+import UIKit
 import XCTest
 
 // AGENT-POST-RUN-CHECK: ui-tests-with-logs
@@ -542,6 +543,25 @@ final class TOSPlayerIOSUITests: XCTestCase {
         XCTAssertEqual(
             app.state, .runningForeground,
             "App must remain running after unlocking")
+    }
+
+    @MainActor
+    func testIPadPlaybackSettingsCanOpenAndDismiss() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        launchApp(extraArguments: ["--uitesting-deeplink-video=bazx80pJEak"])
+        let gear = app.buttons["tosPlayer.playbackSettings"]
+        XCTAssertTrue(gear.waitForExistence(timeout: 30))
+        XCTAssertTrue(gear.isHittable)
+        gear.tap()
+        let panel = app.descendants(matching: .any).matching(identifier: "tosPlayer.playbackSettingsPanel").firstMatch
+        XCTAssertTrue(panel.waitForExistence(timeout: 5))
+        let controls = panel.descendants(matching: .any)
+        XCTAssertTrue(controls.matching(NSPredicate(format: "label CONTAINS %@", "画质")).firstMatch.exists)
+        XCTAssertTrue(controls.matching(NSPredicate(format: "label CONTAINS %@", "播放速度")).firstMatch.exists)
+        XCTAssertFalse(controls.matching(NSPredicate(format: "label CONTAINS %@", "字幕")).firstMatch.exists)
+        panel.buttons["完成"].tap()
+        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: panel)
+        XCTAssertEqual(XCTWaiter().wait(for: [dismissed], timeout: 3), .completed)
     }
 
     /// Regression for #111: surface taps must reveal AND dismiss controls without

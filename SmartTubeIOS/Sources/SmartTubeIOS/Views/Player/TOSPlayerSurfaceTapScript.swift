@@ -1,14 +1,8 @@
-/// Previously, a video-surface tap revealed the app toolbar and also reached
-/// YouTube, toggling playback. This iOS script intercepts blank-surface taps
-/// to show/hide controls instead, while actual player controls keep their taps.
+/// Only pointer and accessibility clicks are handled here. VideoTouchGestures.js
+/// owns all finger gestures and suppresses the corresponding synthesized click.
 enum TOSPlayerSurfaceTapScript {
     static let source = """
         (function() {
-            var touchStart = null;
-            // Fingers can drift slightly during an intentional tap. Allow up to
-            // 10 CSS pixels from the starting position on either axis; larger
-            // movement cancels tap tracking so a swipe isn't handled as a tap.
-            var maxTapMovementInCSSPixels = 10;
             var mobileHideTimer = null;
 
             function mobileControls() {
@@ -69,46 +63,9 @@ enum TOSPlayerSurfaceTapScript {
                 reportVisibility(visible);
             }
 
-            // Do not cancel touchstart/move: UIKit must still receive swipe
-            // navigation and brightness/volume drags. Track maximum displacement,
-            // so a drag that returns to its starting point is not mistaken for a tap.
-            document.addEventListener('touchstart', function(event) {
-                touchStart = null;
-                if (event.touches.length !== 1 || !surfacePlayer(event.target)) return;
-                var touch = event.touches[0];
-                touchStart = {id: touch.identifier, x: touch.clientX, y: touch.clientY};
-            }, {capture: true, passive: true});
-
-            document.addEventListener('touchmove', function(event) {
-                if (!touchStart) return;
-                if (event.touches.length !== 1) { touchStart = null; return; }
-                var touch = event.touches[0];
-                if (touch.identifier !== touchStart.id ||
-                    Math.abs(touch.clientX - touchStart.x) > maxTapMovementInCSSPixels ||
-                    Math.abs(touch.clientY - touchStart.y) > maxTapMovementInCSSPixels) touchStart = null;
-            }, {capture: true, passive: true});
-
-            document.addEventListener('touchcancel', function() { touchStart = null; }, true);
-            document.addEventListener('touchend', function(event) {
-                var start = touchStart;
-                touchStart = null;
-                if (!start || event.touches.length !== 0 || event.changedTouches.length !== 1) return;
-                var touch = event.changedTouches[0];
-                if (touch.identifier !== start.id ||
-                    Math.abs(touch.clientX - start.x) > maxTapMovementInCSSPixels ||
-                    Math.abs(touch.clientY - start.y) > maxTapMovementInCSSPixels) return;
-                var player = surfacePlayer(event.target);
-                // Cancelling touchend also suppresses the synthesized mouse click,
-                // so one physical tap toggles the controls exactly once.
-                // Mobile touchend cleans up YouTube's long-press/drag state.
-                // Let it finish, then intercept the synthesized click that the
-                // TV user agent otherwise treats as a mouse playback toggle.
-                if (player && !mobileControls() && event.cancelable) toggleControls(event, player);
-            }, {capture: true, passive: false});
-
             // Pointer/trackpad clicks and accessibility activation without a touch.
             document.addEventListener('click', function(event) {
-                if (event.button !== 0) return;
+                if (event.button !== 0 || event.pointerType === 'touch') return;
                 var player = surfacePlayer(event.target);
                 if (player) toggleControls(event, player);
             }, true);

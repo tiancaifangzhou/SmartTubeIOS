@@ -1,7 +1,6 @@
 #if os(iOS)
 /// Installed in the YouTube frame, where the player object and its caption module live.
-/// The embed can discard a translation selected with CC off. Select a real source first,
-/// then verify the translation after the module has had time to update.
+/// Keep real source captions playing while Chinese translations load separately.
 enum TOSCaptionScript {
     static let source = #"""
         (() => {
@@ -81,7 +80,7 @@ enum TOSCaptionScript {
 
             let currentRequest = null;
             let liveTimer = null;
-            function readLine() {
+            function readLine(includeHidden = false) {
                 // YouTube typically paints spans. WebKit may instead put timed text
                 // on the video element. Don't read the title or other player chrome.
                 const segments = document.querySelectorAll('.ytp-caption-segment');
@@ -90,10 +89,15 @@ enum TOSCaptionScript {
                 const text = Array.from(nodes, node => node.textContent).join(' ').trim();
                 if (text) return text;
                 const video = document.querySelector('video');
-                for (const track of Array.from(video?.textTracks || [])) {
-                    if (!['captions','subtitles'].includes(track.kind) || track.mode !== 'showing') continue;
-                    const line = Array.from(track.activeCues || [], cue => cue.text).join(' ').trim();
-                    if (line) return line;
+                const tracks = Array.from(video?.textTracks || []);
+                for (const mode of includeHidden ? ['showing', 'hidden'] : ['showing']) {
+                    for (const track of tracks) {
+                        if (!['captions','subtitles'].includes(track.kind) || track.mode !== mode) continue;
+                        if (mode === 'hidden' && track.language && active().languageCode &&
+                            track.language !== active().languageCode) continue;
+                        const line = Array.from(track.activeCues || [], cue => cue.text).join(' ').trim();
+                        if (line) return line;
+                    }
                 }
                 return '';
             }
@@ -118,7 +122,7 @@ enum TOSCaptionScript {
                     player()?.loadModule?.('captions');
                     if (player()?.isSubtitlesOn?.() === false) player().toggleSubtitlesOn?.();
                 } catch {}
-                if (base) {
+                if (base && (!matches(base.languageCode) || active().translationLanguage)) {
                     const original = {...base};
                     delete original.translationLanguage;
                     setTrack(original);
@@ -126,10 +130,13 @@ enum TOSCaptionScript {
                 let previous = null;
                 liveTimer = setInterval(() => {
                     if (request !== currentRequest) return;
-                    const line = readLine().replace(/\s+/g, ' ').trim().slice(0, 1000);
+                    const line = readLine(true).replace(/\s+/g, ' ').trim().slice(0, 1000);
                     if (line === previous) return;
                     previous = line;
-                    const source = active().languageCode || base?.languageCode || '';
+                    let source = active().languageCode || base?.languageCode || '';
+                    if (isChinese(source) && !hasHan(line) && base && !isChinese(base.languageCode)) {
+                        source = base.languageCode;
+                    }
                     send({type: 'captionLine', request, source, line});
                 }, 250);
             }
@@ -172,38 +179,45 @@ enum TOSCaptionScript {
                 // Let YouTube handle the original click first. Do not override a working choice.
                 await wait(300);
                 if (request !== currentRequest) return;
-                let original;
-                if (automatic || !matches(code)) {
+                let source;
+                if (automatic || !matches(code) || (isChinese(code) && !hasHan(readLine()))) {
                     try { player()?.loadModule?.('captions'); } catch {}
                     for (let i = 0; i < 8 && !option('tracklist')?.length; i++) {
                         await wait(150);
                         if (request !== currentRequest) return;
                     }
-                    const tracks = trackList();
+                    const tracks = [...trackList()];
                     const raw = renderer().captionTracks || [];
+                    // Some mobile players expose neither API even with CC playing.
+                    if (isChinese(code) && !tracks.length && !raw.length) {
+                        const recent = playerCaptionURLs()[0];
+                        if (recent) {
+                            tracks.push({languageCode: recent.searchParams.get('lang'),
+                                kind: recent.searchParams.get('kind') || ''});
+                        }
+                    }
                     const chinese = automatic && chineseTrack([...tracks, ...raw]);
                     if (chinese) code = chinese.languageCode;
-                    const source = chinese || pick(tracks, code) || pick(raw, code) ||
-                        (automatic && (tracks[0] || raw[0]));
-                    if (source && (!matches(code) || (chinese && active().translationLanguage) ||
-                        (automatic && !chinese && !hasHan(readLine())))) {
+                    source = chinese || pick([...tracks, ...raw], code) ||
+                        (isChinese(code) && (tracks[0] || raw[0]));
+                    // A gear selection may set the preference before the first cue.
+                    // Never replace a working source with an unverified Chinese track.
+                    if (isChinese(code) && source && source.languageCode !== code &&
+                        !(matches(code) && hasHan(readLine()))) {
+                        startLive(request, source);
+                        report({sourceOnly: true});
+                        const vtt = await translatedText(code, request, source);
+                        if (vtt) report({vtt});
+                        return;
+                    }
+                    if (source && (!matches(code) || (chinese && active().translationLanguage))) {
                         try {
                             if (player()?.isSubtitlesOn?.() === false) player().toggleSubtitlesOn?.();
                         } catch {}
                         const base = {...source};
                         delete base.translationLanguage;
-                        original = base;
-                        // Keep the source track on while fetching translated text.
-                        // A failed translation must not make the working subtitles vanish.
-                        if (base.languageCode !== code && automatic && isChinese(code)) {
-                            startLive(request, base);
-                            report({sourceOnly: true});
-                            const vtt = await translatedText(code);
-                            if (vtt) report({vtt});
-                            return;
-                        }
                         setTrack(base);
-                        if (base.languageCode !== code) {
+                        if (!isChinese(code) && base.languageCode !== code) {
                             await wait(350);
                             if (request !== currentRequest) return;
                             const target = languages().find(t => t.languageCode === code) || {languageCode: code};
@@ -225,30 +239,69 @@ enum TOSCaptionScript {
                     if (request !== currentRequest) return;
                 }
 
-                if (isChinese(code) && original && !isChinese(original.languageCode)) {
-                    setTrack(original);
-                }
-                const vtt = await translatedText(code);
+                const vtt = await translatedText(code, request, source);
                 report(vtt ? {vtt} : {});
             }
-            async function translatedText(code) {
-                // Some mobile embeds reject setOption. Fetch the same timed text in
-                // the frame's own session for the native, playhead-synced overlay.
-                const track = pick(renderer().captionTracks || [], code);
-                if (track?.baseUrl) {
-                    const url = new URL(track.baseUrl, location.href);
-                    if (url.origin === location.origin && url.pathname === '/api/timedtext') {
-                        const query = url.search.slice(1).split('&').filter(x => !/^(fmt|tlang)=/.test(x));
-                        query.push('fmt=vtt');
-                        if (track.languageCode !== code) query.push('tlang=' + encodeURIComponent(code));
-                        url.search = query.join('&');
-                        const response = await fetch(url, {signal: AbortSignal.timeout(8000)});
-                        if (response.ok) {
+            function playerCaptionURLs() {
+                const urls = [];
+                const entries = globalThis.performance?.getEntriesByType?.('resource') || [];
+                for (const entry of entries.reverse()) {
+                    if (!entry.name.includes('/api/timedtext')) continue;
+                    let url;
+                    try { url = new URL(entry.name); } catch { continue; }
+                    if (url.origin !== location.origin || url.pathname !== '/api/timedtext') continue;
+                    const params = url.searchParams;
+                    if (params.get('v') !== location.pathname.split('/')[2] ||
+                        !valid(params.get('lang')) || params.has('tlang')) continue;
+                    urls.push(url);
+                }
+                return urls;
+            }
+            function captionURL(raw, track, code) {
+                if (!raw) return;
+                let url;
+                try { url = new URL(raw, location.href); } catch { return; }
+                if (url.origin !== location.origin || url.pathname !== '/api/timedtext') return;
+                const params = url.searchParams;
+                const id = location.pathname.split('/')[2];
+                if (params.has('v') && params.get('v') !== id) return;
+                // Keep the exact encoding of the other signed parameters.
+                const query = url.search.slice(1).split('&').filter(x => !/^(fmt|tlang)=/.test(x));
+                query.push('fmt=vtt');
+                if (track.languageCode !== code) query.push('tlang=' + encodeURIComponent(code));
+                url.search = query.join('&');
+                return url;
+            }
+            async function translatedText(code, request, source) {
+                const tracks = [...(renderer().captionTracks || []), ...trackList()];
+                const track = source || pick(tracks, code);
+                if (!track) return null;
+                const raw = tracks.find(t => t.baseUrl && t.languageCode === track.languageCode &&
+                    (!t.vssId || !track.vssId || t.vssId === track.vssId));
+                const attempted = new Set();
+                // The player may have loaded a fresher caption URL than the one in
+                // the initial metadata. Only reuse that video's same-origin track
+                // inside this frame. Neither URLs nor session data go to Swift.
+                const signal = AbortSignal.timeout(8000);
+                for (let pass = 0; pass < 2; pass++) {
+                    if (pass) await wait(750);
+                    if (request !== currentRequest || signal.aborted) return null;
+                    const asr = track.kind === 'asr' || track.vssId?.startsWith('a.') === true;
+                    const latest = playerCaptionURLs().find(url =>
+                        url.searchParams.get('lang') === track.languageCode &&
+                        (url.searchParams.get('kind') === 'asr') === asr);
+                    const candidates = [captionURL(latest?.href, track, code),
+                        captionURL(raw?.baseUrl || track.baseUrl, track, code)];
+                    for (const url of candidates) {
+                        if (!url || attempted.has(url.href)) continue;
+                        if (request !== currentRequest || signal.aborted) return null;
+                        attempted.add(url.href);
+                        try {
+                            const response = await fetch(url, {signal});
+                            if (!response.ok) continue;
                             const vtt = await response.text();
-                            if (vtt.includes('-->') && (!isChinese(code) || hasHan(vtt))) {
-                                return vtt;
-                            }
-                        }
+                            if (vtt.includes('-->') && (!isChinese(code) || hasHan(vtt))) return vtt;
+                        } catch { /* Try the other same-origin caption source. */ }
                     }
                 }
                 return null;

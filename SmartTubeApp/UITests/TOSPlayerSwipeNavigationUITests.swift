@@ -7,51 +7,9 @@ import XCTest
 // .github/skills/ui-tests-with-logs/SKILL.md and inspect the extracted device log.
 // Classify every skip before closing the task:
 //
-// LEGITIMATE skip:
-//   - "No video cards found" / "No non-short video card found" — home feed network
-//     unavailable or Google auth cookie expired.
-//   - "onPlayerReady never fired" — IFrame embed failed to load (network/YouTube
-//     availability), unrelated to the swipe-navigation code path under test.
-//   - "stateLabel did not change after swipe" — related videos
-//     (vm.relatedVideos / hasNext) did not populate within the timeout. Device log
-//     should show "[navigation] cache MISS — fetched 0 related video(s)" or no
-//     "[navigation]" line at all (fetchNextInfo failed/network).
-//
-// BUG skip (must fix before closing):
-//   - A skip reached AFTER the device log shows
-//     "[navigation] ... N related video(s)" with N > 0 — relatedVideos was
-//     populated but the swipe still produced no navigation. That means the
-//     gesture, TOSSwipeNavigationOverlay, or TOSPlayerStateStore.play() wiring
-//     is broken.
-//
-// Log events to verify:
-//   ✓ "[navigation] ... related video(s) for <videoId>" — relatedVideos populated
-//   ✓ "[TOSPlayerStateStore] play — presentation set to .fullScreen, vm created for <videoId>"
-//     appearing a SECOND time with a DIFFERENT videoId after the swipe
-//
-// RED FLAGS in device log:
-//   - "[navigation] playNext" / "[navigation] playPrevious" logged but NO second
-//     "[TOSPlayerStateStore] play —" line follows → onPlayNext/onPlayPrevious
-//     callback was nil (TOSPlayerStateStore.play() did not wire it)
-
-// MARK: - TOSPlayerSwipeNavigationUITests
-//
-// Verifies TOSSwipeNavigationOverlay (Sources/SmartTubeIOS/Views/Player/TOSSwipeNavigationOverlay.swift)
-// drives TOSPlayerViewModel.playNext()/playPrevious() during regular (non-Shorts)
-// TOS-player video playback — the TOS-pipeline equivalent of
-// PlayerNavigationUITests.PlayerLiveSwipeUITests for the AVPlayer pipeline.
-//
-// Swipes are delivered via coordinate-based press-drag in the TOP portion of the
-// screen (TOSSwipeNavigationOverlay only accepts touches above
-// verticalActivationFraction, default 0.75, so YouTube's bottom scrubber/control
-// bar is left alone).
-//
-// `tosPlayer.stateLabel` only reports playerState (playing/paused/...), not the
-// video identity, so a swipe is detected via the Darwin notification
-// "com.void.smarttube.tosplayer.ready" firing again for the newly-loaded video —
-// "ready" only fires once per TOSPlayerViewModel after its embed reports
-// duration > 0 (see TOSPlayerViewModel+WebBridge.swift), so a second "ready"
-// firing after a swipe is strong evidence a new vm (and thus a new video) loaded.
+// A missing feed, embed or related list can prevent navigation tests from running.
+// A new player after a horizontal seek, or a failed button when a related
+// list is available, indicates a regression. Verify video IDs in device logs.
 final class TOSPlayerSwipeNavigationUITests: XCTestCase {
 
     private var app: XCUIApplication!
@@ -115,30 +73,22 @@ final class TOSPlayerSwipeNavigationUITests: XCTestCase {
         return stateLabel
     }
 
-    // MARK: - Swipe helpers
-    //
-    // Performed in the TOP-third of the screen (dy: 0.2) — TOSSwipeNavigationOverlay
-    // only accepts touches above verticalActivationFraction (0.75 of screen height),
-    // leaving YouTube's bottom scrubber/control-bar free.
-
-    private func swipeLeft() {
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.2))
-        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.2))
-        start.press(forDuration: 0.05, thenDragTo: end)
-    }
-
-    private func swipeRight() {
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.2))
-        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.2))
-        start.press(forDuration: 0.05, thenDragTo: end)
+    private func tapNavigationButton(_ name: String) throws {
+        let button = app.buttons["tosPlayer.\(name)Button"]
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(button.waitForExistence(timeout: 3))
+        let enabled = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "enabled == true"), object: button)
+        if XCTWaiter().wait(for: [enabled], timeout: 2) != .completed, name == "next" {
+            throw XCTSkip("Related videos did not load in time")
+        }
+        XCTAssertTrue(button.isEnabled)
+        button.tap()
     }
 
     // MARK: - Tests
 
-    /// Swipe-left during regular TOS playback should advance to the next related
-    /// video — observed as a second "ready" notification (a new TOSPlayerViewModel
-    /// loaded a new embed) and the player returning to a "playing"/"buffering" state.
-    func testSwipeLeftAdvancesToNextVideo() throws {
+    func testNextButtonAdvancesToNextVideo() throws {
         launchApp()
 
         guard let cards = waitForVideoCards() else {
@@ -166,22 +116,22 @@ final class TOSPlayerSwipeNavigationUITests: XCTestCase {
         _ = XCTWaiter().wait(for: [firstPlaying], timeout: 15)
 
         // fetchRelatedVideos() runs in the background after "ready" — give it a
-        // moment to populate vm.relatedVideos (hasNext) before swiping.
+        // moment to populate vm.relatedVideos (hasNext) before tapping Next.
         Thread.sleep(forTimeInterval: 3.0)
 
-        // Register the SECOND "ready" expectation BEFORE swiping.
+        // Register the SECOND "ready" expectation BEFORE tapping Next.
         let secondReady = XCTDarwinNotificationExpectation(notificationName: "com.void.smarttube.tosplayer.ready")
 
-        swipeLeft()
-        print("[TOS-swipe] swiped left")
+        try tapNavigationButton("next")
+        print("[TOS-swipe] tapped Next")
 
         let secondReadyResult = XCTWaiter().wait(for: [secondReady], timeout: 20)
         guard secondReadyResult == .completed else {
-            throw XCTSkip(
-                "No second 'ready' notification after swipe left within 20 s — related videos likely did not populate in time (network-dependent)"
+            return XCTFail(
+                "No second 'ready' notification after Next within 20 s — related videos likely did not populate in time (network-dependent)"
             )
         }
-        print("[TOS-swipe] ✓ second video ready — swipe left advanced to next video")
+        print("[TOS-swipe] ✓ second video ready — Next advanced to next video")
 
         // The new embed should reach playing/buffering, same as the smoke test.
         let secondPlaying = XCTDarwinNotificationExpectation(notificationName: "com.void.smarttube.tosplayer.playing")
@@ -195,12 +145,11 @@ final class TOSPlayerSwipeNavigationUITests: XCTestCase {
             let stateStr = labelText.isEmpty ? valueText : labelText
             isPlaying = stateStr == "playing" || stateStr == "buffering"
         }
-        XCTAssertTrue(isPlaying, "Player did not reach playing/buffering on the swiped-to video")
+        XCTAssertTrue(isPlaying, "Player did not reach playing/buffering on the new video")
     }
 
-    /// Swipe-right with no navigation history (first video in the session) must
-    /// not crash and must not load a different video — there's nothing to go back to.
-    func testSwipeRightOnFirstVideoDoesNotCrash() throws {
+    /// Horizontal drags must not open another embed or exit the player.
+    func testHorizontalDragsDoNotNavigate() throws {
         launchApp()
 
         guard let cards = waitForVideoCards() else {
@@ -218,17 +167,17 @@ final class TOSPlayerSwipeNavigationUITests: XCTestCase {
             throw XCTSkip("onPlayerReady never fired — IFrame embed failed to load (network/YouTube availability)")
         }
 
-        swipeRight()
-        Thread.sleep(forTimeInterval: 1.0)
-
-        XCTAssertTrue(app.windows.firstMatch.exists, "App should not crash after swipe right with no history")
-        XCTAssertTrue(
-            stateLabel.exists, "tosPlayer.stateLabel should remain — swipe right with no history should be a no-op")
+        let reloaded = XCTDarwinNotificationExpectation(notificationName: "com.void.smarttube.tosplayer.ready")
+        reloaded.isInverted = true
+        let left = app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
+        let right = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
+        right.press(forDuration: 0.05, thenDragTo: left)
+        left.press(forDuration: 0.05, thenDragTo: right)
+        XCTAssertEqual(XCTWaiter().wait(for: [reloaded], timeout: 3), .completed)
+        XCTAssertTrue(stateLabel.exists)
     }
 
-    /// Swipe-left then swipe-right returns to the original video — exercises
-    /// TOSPlayerStateStore.history / popHistory() round-trip.
-    func testSwipeLeftThenRightReturnsToOriginalVideo() throws {
+    func testNextThenPreviousReturnsToOriginalVideo() throws {
         launchApp()
 
         guard let cards = waitForVideoCards() else {
@@ -251,27 +200,27 @@ final class TOSPlayerSwipeNavigationUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 3.0)
 
         let secondReady = XCTDarwinNotificationExpectation(notificationName: "com.void.smarttube.tosplayer.ready")
-        swipeLeft()
+        try tapNavigationButton("next")
         guard XCTWaiter().wait(for: [secondReady], timeout: 20) == .completed else {
-            throw XCTSkip(
-                "No second 'ready' notification after swipe left within 20 s — related videos likely did not populate in time (network-dependent)"
+            return XCTFail(
+                "No second 'ready' notification after Next within 20 s — related videos likely did not populate in time (network-dependent)"
             )
         }
-        print("[TOS-swipe] ✓ swiped left to second video")
+        print("[TOS-swipe] ✓ tapped Next to second video")
 
-        // Give the second embed a moment to settle before swiping back.
+        // Give the second embed a moment to settle before tapping Next back.
         Thread.sleep(forTimeInterval: 2.0)
 
         let thirdReady = XCTDarwinNotificationExpectation(notificationName: "com.void.smarttube.tosplayer.ready")
-        swipeRight()
+        try tapNavigationButton("previous")
         guard XCTWaiter().wait(for: [thirdReady], timeout: 20) == .completed else {
-            throw XCTSkip(
-                "No third 'ready' notification after swipe right within 20 s — history-based back-navigation is network/timing-dependent"
+            return XCTFail(
+                "No third 'ready' notification after Previous within 20 s — history-based back-navigation is network/timing-dependent"
             )
         }
-        print("[TOS-swipe] ✓ swiped right back to original video")
+        print("[TOS-swipe] ✓ tapped Previous back to original video")
 
-        XCTAssertTrue(app.windows.firstMatch.exists, "App should still be running after swipe left then right")
+        XCTAssertTrue(app.windows.firstMatch.exists, "App should still be running after Next then right")
     }
 }
 #endif  // os(iOS)

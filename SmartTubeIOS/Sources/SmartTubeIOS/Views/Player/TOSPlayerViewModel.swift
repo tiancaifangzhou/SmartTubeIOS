@@ -75,6 +75,8 @@ final class TOSPlayerViewModel: NSObject {
     var isReady: Bool = false
     #if os(iOS)
     let captionSession = EmbedCaptionSession()
+    let gestures = VideoGestureState(isShort: false)
+    let playbackQuality = TOSPlaybackQuality()
     #endif
     /// Single in-flight history-session resolution; tick callbacks can arrive rapidly.
     var trackingSessionTask: Task<Void, Never>?
@@ -132,7 +134,7 @@ final class TOSPlayerViewModel: NSObject {
 
     // MARK: - Navigation (swipe left/right)
     //
-    // Backs TOSSwipeNavigationOverlay (swipe-left → next, swipe-right → previous).
+    // Backs the previous/next buttons.
     // See TOSPlayerViewModel+Navigation.swift for fetchRelatedVideos()/playNext()/playPrevious().
 
     /// Populated by `fetchRelatedVideos()` once the "ready" bridge message fires.
@@ -332,6 +334,13 @@ final class TOSPlayerViewModel: NSObject {
         contentController.addUserScript(webkitHiderScript)
 
         #if os(iOS)
+        VideoGestureState.install(in: contentController)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            contentController.addUserScript(
+                WKUserScript(
+                    source: TOSPlaybackSettingsScript.source, injectionTime: .atDocumentEnd,
+                    forMainFrameOnly: false, in: .page))
+        }
         contentController.addUserScript(
             WKUserScript(
                 source: TOSPlayerSurfaceTapScript.source,
@@ -489,6 +498,7 @@ final class TOSPlayerViewModel: NSObject {
     /// is torn down — which would trigger a SwiftUI body re-evaluation crash (a013be1c).
     func cancel() {
         #if os(iOS)
+        gestures.reset()
         captionSession.reset()
         #endif
         sponsorTask?.cancel()

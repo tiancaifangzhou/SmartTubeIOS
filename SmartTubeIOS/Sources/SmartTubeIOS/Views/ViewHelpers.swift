@@ -117,6 +117,13 @@ struct DownloadAlertItem: Identifiable {
     let message: String
 }
 
+// MARK: - AccessibilityID
+
+enum AccessibilityID {
+    static let playbackSettings = "tosPlayer.playbackSettings"
+    static let playbackSettingsPanel = "tosPlayer.playbackSettingsPanel"
+}
+
 // MARK: - AppSymbol
 //
 // Single source of truth for SF Symbol names used across the app.

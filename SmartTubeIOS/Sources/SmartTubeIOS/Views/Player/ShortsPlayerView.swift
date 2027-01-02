@@ -8,14 +8,8 @@ import UIKit
 
 // MARK: - ShortsPlayerView
 //
-// Full-screen vertical-swipe player for YouTube Shorts.
-// Swipe up advances to the next short; swipe down goes to the previous one.
-//
-// AVPlayerViewController intercepts all UIKit touches before SwiftUI sees them,
-// so a plain SwiftUI DragGesture layered above VideoPlayer is never delivered.
-// Instead, a UIViewRepresentable installs a UIPanGestureRecognizer directly
-// into the window that is set to cancel the AVPlayer's own recognizers, giving
-// SwiftUI-side navigation full priority.
+// The middle third handles vertical navigation. The embed handles all other
+// one-finger gestures, including playback, scrubbing and speed selection.
 
 public struct ShortsPlayerView: View {
     public let startIndex: Int
@@ -113,6 +107,7 @@ public struct ShortsPlayerView: View {
                     }
                 }
                 .ignoresSafeArea()
+                VideoVolumeOverlay(volume: vm.gestures.volume)
                 if vm.captionSession.translationState == .live {
                     DeviceCaptionOverlay(session: vm.captionSession)
                         .id(vm.captionSession.translationRequest)
@@ -148,9 +143,6 @@ public struct ShortsPlayerView: View {
                 }
                 #endif
 
-                // Gesture capture layer — a UIViewRepresentable that installs a
-                // UIPanGestureRecognizer at the UIKit level so it fires even when
-                // AVPlayerViewController is absorbing touches below.
                 #if os(iOS)
                 SwipeGestureOverlay(
                     onSwipeUp: {
@@ -173,17 +165,6 @@ public struct ShortsPlayerView: View {
                             loadMoreAtStart()
                         }
                     },
-                    onTap: { point in
-                        // Native controls occupy the bottom ~12% of the screen (the HTML5
-                        // controls bar at the bottom of the 9:16 embed). Taps there are
-                        // passed through to WKWebView when paused so native controls work.
-                        // Taps anywhere above that: toggle play/pause regardless of state.
-                        let screenH = UIScreen.main.bounds.height
-                        let inNativeControlsArea = point.y / screenH > 0.88
-                        if vm.playerState == .paused && inNativeControlsArea { return }
-                        vm.togglePlayPause()
-                    },
-                    onTwoFingerTap: {},
                     onPanChanged: { dy in
                         guard !isTransitioning else { return }
                         let canGoUp =
@@ -233,10 +214,6 @@ public struct ShortsPlayerView: View {
                 }
                 #endif
             }
-            // Single-tap always toggles play/pause via the UIKit window-level tap
-            // recognizer inside SwipeGestureOverlay (onTap above). WKWebView absorbs
-            // UIKit touches before this SwiftUI view sees them, so .onTapGesture here
-            // would never fire — the window-level path is the only reliable one.
             .offset(y: slideOffset)
             .background(Color.black.ignoresSafeArea())
             #if os(tvOS)
@@ -333,10 +310,14 @@ public struct ShortsPlayerView: View {
                 guard !isInBackground else { return }
                 vm.stop()
                 #if os(iOS)
+                if vm.gestures.wide { OrientationManager.shared.playerIsActive = false }
                 previousVM?.stop()
                 #endif
             }
             .onChange(of: scenePhase) { _, phase in
+                #if os(iOS)
+                if phase != .active { vm.eval("cancelGesture", "window.__smartTubeCancelGestures?.();") }
+                #endif
                 switch phase {
                 case .background:
                     isInBackground = true
@@ -349,6 +330,12 @@ public struct ShortsPlayerView: View {
                 }
             }
             #if os(iOS)
+            .onChange(of: vm.gestures.wide) { _, wide in
+                OrientationManager.shared.playerIsActive = wide
+            }
+            .onChange(of: VideoGestureSettings.shared.options) { _, _ in
+                if vm.isReady { vm.gestures.configure(webView: vm.webView, run: vm.eval) }
+            }
             .onChange(of: vm.playerState) { _, newState in
                 if newState == .ended {
                     handleShortEnded()

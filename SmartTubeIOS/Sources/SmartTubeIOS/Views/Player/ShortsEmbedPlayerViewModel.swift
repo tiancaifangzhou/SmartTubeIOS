@@ -158,6 +158,7 @@ final class ShortsEmbedPlayerViewModel: NSObject {
     /// (ShortsEmbedPlayerViewModel+WebBridge.swift, Task 5).
     #if os(iOS)
     let captionSession = EmbedCaptionSession()
+    let gestures = VideoGestureState(isShort: true)
     #endif
     var embedFrameInfo: WKFrameInfo?
 
@@ -204,6 +205,7 @@ final class ShortsEmbedPlayerViewModel: NSObject {
                 in: .page
             ))
         #if os(iOS)
+        VideoGestureState.install(in: contentController)
         contentController.addUserScript(
             WKUserScript(
                 source: TOSCaptionScript.source, injectionTime: .atDocumentEnd,
@@ -272,6 +274,7 @@ final class ShortsEmbedPlayerViewModel: NSObject {
         sponsorTask = nil
 
         #if os(iOS)
+        gestures.reset()
         captionSession.reset()
         #endif
         videoId = video.id

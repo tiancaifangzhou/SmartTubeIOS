@@ -36,6 +36,15 @@ extension ShortsEmbedPlayerViewModel {
 
         switch type {
         #if os(iOS)
+        case "videoGesture":
+            gestures.receive(json, frame: frameInfo, videoID: videoId)
+        case "surfaceTap":
+            guard !isStandby, !frameInfo.isMainFrame,
+                frameInfo.securityOrigin.host == "www.youtube.com",
+                frameInfo.request.url.flatMap(ShortsEmbedURL.videoId(fromEmbedURL:)) == videoId
+            else { return }
+            showControls()
+            if playerState == .paused { cancelControlsHide() }
         case "captionLanguages", "captionChoice", "captionResult", "captionLine":
             guard frameInfo.request.url.flatMap(ShortsEmbedURL.videoId(fromEmbedURL:)) == videoId else { return }
             handleCaptionMessage(json, frame: frameInfo)
@@ -89,7 +98,10 @@ extension ShortsEmbedPlayerViewModel {
 
             }
             #if os(iOS)
-            if !isReady { selectTranslation("zh-Hans", automatic: true) }
+            if !isReady {
+                gestures.configure(webView: webView, run: eval)
+                selectTranslation("zh-Hans", automatic: true)
+            }
             #endif
             isReady = true
             duration = (json["duration"] as? Double) ?? 0
@@ -193,7 +205,7 @@ extension ShortsEmbedPlayerViewModel {
             let s = (json["state"] as? Int) ?? 999
             currentTime = t
             #if os(iOS)
-            captionSession.updatePlayhead(t)
+            updateCaptions(at: t)
             #endif
             // Standby VMs suppress tick processing — skip notifications and
             // SponsorBlock checks for the background WKWebView.

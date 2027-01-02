@@ -43,6 +43,7 @@ let package = Package(
             path: "Sources/SmartTubeIOS",
             resources: [
                 .process("Localizable.xcstrings"),
+                .copy("Resources/VideoTouchGestures.js"),
                 .copy("Resources/yt.solver.lib.min.js"),
                 .copy("Resources/yt.solver.core.min.js"),
             ],
