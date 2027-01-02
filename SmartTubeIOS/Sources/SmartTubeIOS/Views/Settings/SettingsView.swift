@@ -482,6 +482,8 @@ public struct SettingsView: View {
 
     private var appVersion: String {
         let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+        // The iPad release already includes the patch number in the public version.
+        if v.split(separator: ".").count == 3 { return v }
         let b = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
         return "\(v) (\(b))"
     }
