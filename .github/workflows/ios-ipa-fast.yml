@@ -1,0 +1,114 @@
+name: SmartTube cached Debug IPA benchmark
+on:
+  push:
+    branches: ['ci/ipa-cache-test']
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    name: Debug IPA benchmark ${{ matrix.iteration }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        iteration: [1, 2]
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    env:
+      IPAD_VERSION: "5.9.9"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Identify build toolchain
+        id: toolchain
+        run: |
+          set -euo pipefail
+          echo "version=$(xcodebuild -version | tr '\n' '-')" >> "$GITHUB_OUTPUT"
+          xcodebuild -version
+          uname -m
+      - name: Restore Swift package cache
+        id: spm-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/SourcePackages
+          key: smarttube-spm-benchmark-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.version }}-${{ hashFiles('**/Package.resolved', '**/Package.swift') }}
+      - name: Restore Xcode compilation cache
+        id: compile-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/CompilationCache.noindex
+          key: smarttube-cas-debug-benchmark-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.version }}-${{ github.sha }}
+          restore-keys: |
+            smarttube-cas-debug-benchmark-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.version }}-
+      - name: Prepare isolated build without Firebase credentials
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          cp SmartTubeApp/Config/Secrets.xcconfig.example SmartTubeApp/Config/Secrets.xcconfig
+          # Use Apple's plist tools on the temporary checkout only.
+          python3 - <<'PY'
+          import pathlib, plistlib, subprocess
+          root = pathlib.Path("SmartTubeApp")
+          entry = root / "Sources/AppEntry.swift"
+          source = entry.read_text()
+          setting = "CrashlyticsLogger.isEnabled = !settingsStore.settings.disableAnalytics"
+          assert source.count(setting) == 1
+          entry.write_text(source.replace(setting, "CrashlyticsLogger.isEnabled = false"))
+          path = root / "SmartTubeApp.xcodeproj/project.pbxproj"
+          project = plistlib.loads(subprocess.check_output(["plutil", "-convert", "xml1", "-o", "-", str(path)]))
+          objects = project["objects"]
+          for obj in objects.values():
+              if obj.get("isa") == "PBXNativeTarget":
+                  obj["buildPhases"] = [k for k in obj["buildPhases"]
+                      if "Crashlytics/run" not in objects[k].get("shellScript", "")]
+              if obj.get("isa") == "PBXResourcesBuildPhase":
+                  obj["files"] = [k for k in obj["files"]
+                      if objects.get(objects[k].get("fileRef"), {}).get("path") != "GoogleService-Info.plist"]
+          path.write_bytes(plistlib.dumps(project))
+          PY
+      - name: Compile Debug for iPad only
+        run: |
+          set -euo pipefail
+          echo "SPM cache hit: ${{ steps.spm-cache.outputs.cache-hit }}"
+          echo "Compilation cache hit: ${{ steps.compile-cache.outputs.cache-hit }}"
+          start=$(date +%s)
+          xcodebuild build -workspace SmartTube.xcworkspace -scheme SmartTube \
+            -configuration Debug -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+            -showBuildTimingSummary \
+            MARKETING_VERSION="$IPAD_VERSION" CURRENT_PROJECT_VERSION=9 TARGETED_DEVICE_FAMILY=2 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO GCC_GENERATE_DEBUGGING_SYMBOLS=NO DEBUG_INFORMATION_FORMAT=dwarf \
+            COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_KEEP_CAS_DIRECTORY=YES \
+            "COMPILATION_CACHE_CAS_PATH=$RUNNER_TEMP/CompilationCache.noindex" \
+            COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES
+          elapsed=$(( $(date +%s) - start ))
+          echo "xcodebuild elapsed: ${elapsed}s" | tee -a "$GITHUB_STEP_SUMMARY"
+          du -sh "$RUNNER_TEMP/SourcePackages" "$RUNNER_TEMP/CompilationCache.noindex" || true
+      - name: Package and check the device binary
+        run: |
+          set -euo pipefail
+          mkdir Payload
+          ditto "$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphoneos/SmartTube.app" Payload/SmartTube.app
+          python3 scripts/install-ipad-localization.py Payload/SmartTube.app
+          plutil -lint Payload/SmartTube.app/Info.plist
+          python3 - <<'PY'
+          import os, pathlib, plistlib
+          app = pathlib.Path("Payload/SmartTube.app")
+          for path in [app / "Info.plist", *app.glob("PlugIns/*.appex/Info.plist")]:
+              info = plistlib.loads(path.read_bytes())
+              assert info["UIDeviceFamily"] == [2], path
+              assert info["CFBundleShortVersionString"] == os.environ["IPAD_VERSION"], path
+          PY
+          xcrun lipo Payload/SmartTube.app/SmartTube -verify_arch arm64
+          ditto -c -k --keepParent Payload SmartTube-iPad-Debug-unsigned.ipa
+          unzip -tq SmartTube-iPad-Debug-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SmartTube-iPad-Debug-unsigned-${{ matrix.iteration }}
+          path: SmartTube-iPad-Debug-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
