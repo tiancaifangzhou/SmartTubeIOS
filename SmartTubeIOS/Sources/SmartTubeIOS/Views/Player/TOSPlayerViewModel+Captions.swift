@@ -47,8 +47,27 @@ final class EmbedCaptionSession {
         return !liveSource.hasPrefix("zh") && !liveSource.hasPrefix("yue") && !liveSource.hasPrefix("cmn")
     }
 
+    private(set) var captionScale: CGFloat?
+    private(set) var originalTop: CGFloat?
+
+    // The frame uses width=device-width, initial-scale=1. Preserve the measured
+    // proportion when rotating or resizing an iPad window after CC was hidden.
+    func measureCaptions(size: CGFloat, width: CGFloat, height: CGFloat, top: CGFloat?) {
+        guard (10...120).contains(size), (100...8192).contains(width), (100...8192).contains(height) else { return }
+        captionScale = size / min(width, height * 16 / 9)
+        originalTop = top.flatMap { (0...height).contains($0) ? $0 / height : nil }
+    }
+
+    func captionSize(in viewport: CGSize) -> CGFloat {
+        let span = min(viewport.width, viewport.height * 16 / 9)
+        if let captionScale { return min(96, max(14, span * captionScale)) }
+        return min(48, max(18, span * 0.03))
+    }
+
     func choose(_ selection: Choice) {
+        let previousScale = captionScale
         reset()
+        captionScale = previousScale
         choice = selection
         switch selection {
         case .off: return
@@ -137,6 +156,8 @@ final class EmbedCaptionSession {
 
     func reset() {
         originalCode = ""
+        captionScale = nil
+        originalTop = nil
         hasLiveLine = false
         receivedSourceText = false
         liveText = ""
@@ -174,11 +195,12 @@ extension EmbedCaptionPlayer {
             eval("selectTranslation", "window.__smartTubeCaptions?.('\(code)', \(request), \(automatic));")
         }
         guard !code.isEmpty else { return }
-        // Allow the embed to finish both timed text and player translation.
-        // Recover if a reloaded frame never posts a terminal result.
+        // Chinese track discovery (1.5s), timed text (8s) and player verification
+        // (up to 12s, including the concurrent retry) must finish before this watchdog.
+        let timeout: Duration = code == "zh-Hans" ? .seconds(25) : .seconds(16)
         captionSession.translationTask = Task { [weak self] in
             if self?.embedFrameInfo != nil {
-                try? await Task.sleep(for: .seconds(16))
+                try? await Task.sleep(for: timeout)
             }
             guard !Task.isCancelled, let self, self.captionSession.translationRequest == request else { return }
             self.loadTranslationFallback(vtt: nil)
@@ -217,6 +239,14 @@ extension EmbedCaptionPlayer {
         guard frame.securityOrigin.host == "www.youtube.com", !frame.isMainFrame else { return }
         if let id = frame.request.url.flatMap(ShortsEmbedURL.videoId(fromEmbedURL:)), id != videoId { return }
         switch json["type"] as? String {
+        case "captionStyle":
+            guard json["request"] as? Int == captionSession.translationRequest,
+                captionSession.choice != .off,
+                let size = json["size"] as? Double, let width = json["width"] as? Double,
+                let height = json["height"] as? Double
+            else { return }
+            captionSession.measureCaptions(
+                size: size, width: width, height: height, top: (json["top"] as? Double).map { CGFloat($0) })
         case "captionLanguages":
             guard let codes = json["codes"] as? [String] else { return }
             let valid = codes.prefix(250).filter { Self.validLanguage($0) }

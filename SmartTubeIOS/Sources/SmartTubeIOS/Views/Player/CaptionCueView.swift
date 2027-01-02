@@ -9,11 +9,13 @@ import SwiftUI
 public struct CaptionCueView: View {
     public let text: String
 
+    private let measuredSize: CGFloat?
+
     private var fontSize: CGFloat {
         #if os(tvOS)
         36
         #else
-        17
+        measuredSize ?? 17
         #endif
     }
 
@@ -41,8 +43,9 @@ public struct CaptionCueView: View {
         #endif
     }
 
-    public init(text: String) {
+    public init(text: String, fontSize: CGFloat? = nil) {
         self.text = text
+        self.measuredSize = fontSize
     }
 
     public var body: some View {

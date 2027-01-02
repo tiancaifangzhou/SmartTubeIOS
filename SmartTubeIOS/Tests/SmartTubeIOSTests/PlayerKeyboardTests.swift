@@ -9,7 +9,7 @@ struct PlayerKeyboardTests {
         #expect(input.handle(.right, .down) == nil)
         #expect(input.waitingForHold)
         #expect(input.handle(.right, .repeating) == nil)
-        #expect(input.handle(.right, .up) == .seek(5))
+        #expect(input.handle(.right, .up) == .seek(10))
         #expect(input.holdElapsed() == nil)
         #expect(input.handle(.right, .up) == nil)
     }
@@ -58,7 +58,7 @@ struct PlayerKeyboardTests {
     @Test func seekAndVolumeCanRepeat() {
         var input = PlayerKeyboard()
         for phase in [PlayerKeyboard.Phase.down, .repeating] {
-            #expect(input.handle(.left, phase) == .seek(-5))
+            #expect(input.handle(.left, phase) == .seek(-10))
             #expect(input.handle(.rewind, phase) == .seek(-10))
             #expect(input.handle(.forward, phase) == .seek(10))
             #expect(input.handle(.louder, phase) == .volume(5))

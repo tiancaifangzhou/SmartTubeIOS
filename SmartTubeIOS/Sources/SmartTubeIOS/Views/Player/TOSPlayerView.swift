@@ -240,29 +240,18 @@ public struct TOSPlayerView: View {
                     if !showPlaybackSettings && !showChaptersSheet && !showCommentsSheet && reportSegmentAlert == nil {
                         PlayerKeyboardControls(
                             volume: vm.gestures.volume, surfaceTapRevision: vm.surfaceTapRevision,
+                            bridge: vm.keyboardBridge, videoID: vm.videoId, ready: vm.isReady,
                             back: { tosState.minimize() }
                         ) { action in
                             action.sendToEmbed(vm.eval)
                         }
+                        .allowsHitTesting(false)
                         .id(ObjectIdentifier(vm))
                     }
 
-                    if vm.captionSession.usesDeviceTranslation {
-                        DeviceCaptionOverlay(session: vm.captionSession)
-                            .id(vm.captionSession.translationRequest)
-                            .id(ObjectIdentifier(vm.captionSession))
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                            .padding(.bottom, controlsVisible ? 132 : 94)
-                            .allowsHitTesting(false)
-                    }
-                    if vm.captionSession.translationState == .overlay,
-                        let cue = vm.captionSession.translatedCaptions.currentCaptionCue
-                    {
-                        CaptionCueView(text: cue.text)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                            .padding(.bottom, controlsVisible ? 88 : 32)
-                            .allowsHitTesting(false)
-                    }
+                    EmbedCaptionOverlay(
+                        session: vm.captionSession, liveInset: controlsVisible ? 132 : 94,
+                        cueInset: controlsVisible ? 88 : 32)
 
                     // MARK: Back button (iOS only)
                     // Safe here — full-screen modal has no OS chrome above it. Tapping

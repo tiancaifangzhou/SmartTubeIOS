@@ -159,6 +159,7 @@ final class ShortsEmbedPlayerViewModel: NSObject {
     #if os(iOS)
     var surfaceTapRevision = 0
     let captionSession = EmbedCaptionSession()
+    let keyboardBridge: PlayerKeyboardBridge
     let gestures = VideoGestureState(isShort: true)
     #endif
     var embedFrameInfo: WKFrameInfo?
@@ -206,6 +207,9 @@ final class ShortsEmbedPlayerViewModel: NSObject {
                 in: .page
             ))
         #if os(iOS)
+        let keyboardBridge = PlayerKeyboardBridge()
+        self.keyboardBridge = keyboardBridge
+        keyboardBridge.install(in: contentController)
         VideoGestureState.install(in: contentController)
         contentController.addUserScript(
             WKUserScript(

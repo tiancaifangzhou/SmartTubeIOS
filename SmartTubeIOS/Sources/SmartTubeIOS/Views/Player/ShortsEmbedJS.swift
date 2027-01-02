@@ -219,7 +219,7 @@ enum ShortsEmbedJS {
                              readyState: video.readyState, buffered: video.buffered.length});
                 }
 
-                if (video.paused && t === 0 && _playAttempts < 20) {
+                if (video.paused && !window.__smartTubeManuallyPaused?.(video) && t === 0 && _playAttempts < 20) {
                     _playAttempts++;
                     video.muted = true;
                     var p = video.play();

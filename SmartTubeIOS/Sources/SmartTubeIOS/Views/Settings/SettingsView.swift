@@ -11,9 +11,8 @@ public struct SettingsView: View {
     @Environment(AuthService.self) private var auth
     @Environment(SettingsStore.self) private var store
     @State private var showSignIn = false
-    @State private var reportSent = false
     #if os(tvOS)
-    @State private var showGithubQR = false
+    @State private var qrProject: GitHubProject?
     #endif
     /// #126: whether the current visit to this screen has already passed the PIN
     /// check. Reset to `false` on `.onDisappear` (see body) so leaving and coming back
@@ -62,8 +61,8 @@ public struct SettingsView: View {
         .toolbar(.hidden, for: .navigationBar)
         #endif
         #if os(tvOS)
-        .sheet(isPresented: $showGithubQR) {
-            GitHubQRView()
+        .sheet(item: $qrProject) { project in
+            GitHubQRView(project: project)
         }
         #endif
         .sheet(item: $parentalControlsSheetMode) { mode in
@@ -441,39 +440,41 @@ public struct SettingsView: View {
         @Bindable var store = store
         return Section {
             LabeledContent("Version", value: appVersion)
-            Toggle("Disable Analytics & Crash Reporting", isOn: $store.settings.disableAnalytics)
-                .accessibilityIdentifier("settings.disableAnalyticsToggle")
-            Text("Restart the app for this to take effect.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            #if os(tvOS)
-            Button {
-                showGithubQR = true
-            } label: {
-                Label("View on GitHub", systemImage: "chevron.left.forwardslash.chevron.right")
+            if CrashlyticsLogger.supportsReporting {
+                Toggle("Disable Analytics & Crash Reporting", isOn: $store.settings.disableAnalytics)
+                    .accessibilityIdentifier("settings.disableAnalyticsToggle")
+                Text("Restart the app for this to take effect.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            #else
-            Link(destination: URL(string: "https://github.com/milika/SmartTubeIOS")!) {
-                Label("View on GitHub", systemImage: "chevron.left.forwardslash.chevron.right")
-            }
-            #endif
-            Button {
-                CrashlyticsLogger.sendDiagnosticReport()
-                reportSent = true
-            } label: {
-                if reportSent {
-                    Label("Report Sent", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                } else {
-                    Label("Send Diagnostic Report", systemImage: "ladybug")
+            ForEach(GitHubProject.allCases) { project in
+                #if os(tvOS)
+                Button {
+                    qrProject = project
+                } label: {
+                    projectLabel(project)
                 }
+                #else
+                Link(destination: project.url) { projectLabel(project) }
+                #endif
             }
-            .disabled(reportSent || store.settings.disableAnalytics)
-            .accessibilityIdentifier("settings.sendDiagnosticReportButton")
             Button("Reset All Settings", role: .destructive) { store.reset() }
                 .accessibilityIdentifier("settings.resetAllButton")
         } header: {
             Text("About")
+        }
+    }
+
+    private func projectLabel(_ project: GitHubProject) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(project.title, bundle: .module)
+                Text(verbatim: project.rawValue)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        } icon: {
+            Image(systemName: AppSymbol.sourceCode)
         }
     }
 
@@ -486,13 +487,27 @@ public struct SettingsView: View {
     }
 }
 
+private enum GitHubProject: String, CaseIterable, Identifiable {
+    case original = "milika/SmartTubeIOS"
+    case modified = "fangzzhu/SmartTubeIOS-CN"
+
+    var id: String { rawValue }
+    var url: URL { URL(string: "https://github.com/\(rawValue)")! }
+    var title: LocalizedStringKey {
+        switch self {
+        case .original: "Original project on GitHub"
+        case .modified: "Modified project on GitHub"
+        }
+    }
+}
+
 // MARK: - GitHubQRView (tvOS)
 
 #if os(tvOS)
 private struct GitHubQRView: View {
     @Environment(\.dismiss) private var dismiss
 
-    private let githubURL = "https://github.com/milika/SmartTubeIOS"
+    let project: GitHubProject
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -500,11 +515,11 @@ private struct GitHubQRView: View {
 
             VStack(spacing: 32) {
                 VStack(spacing: 12) {
-                    Image(systemName: "chevron.left.forwardslash.chevron.right")
+                    Image(systemName: AppSymbol.sourceCode)
                         .font(.system(size: 56))
                         .foregroundStyle(.white)
 
-                    Text("SmartTube on GitHub")
+                    Text(project.title, bundle: .module)
                         .font(.largeTitle).fontWeight(.bold)
 
                     Text("Scan the QR code with your phone to view the project on GitHub.")
@@ -513,13 +528,13 @@ private struct GitHubQRView: View {
                         .multilineTextAlignment(.center)
                 }
 
-                QRCodeView(content: githubURL)
+                QRCodeView(content: project.url.absoluteString)
                     .frame(width: 280, height: 280)
                     .padding(16)
                     .background(.white)
                     .clipShape(RoundedRectangle(cornerRadius: 20))
 
-                Text(githubURL)
+                Text(project.url.absoluteString)
                     .font(.title3)
                     .foregroundStyle(.secondary)
             }

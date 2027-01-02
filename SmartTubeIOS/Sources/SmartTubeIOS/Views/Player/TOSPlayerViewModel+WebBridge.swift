@@ -37,7 +37,7 @@ extension TOSPlayerViewModel {
             playbackQuality.receive(json, frame: frameInfo, videoID: videoId)
         case "videoGesture":
             gestures.receive(json, frame: frameInfo, videoID: videoId)
-        case "captionLanguages", "captionChoice", "captionResult", "captionLine":
+        case "captionLanguages", "captionChoice", "captionResult", "captionLine", "captionStyle":
             handleCaptionMessage(json, frame: frameInfo)
         #endif
         case "surfaceTap":

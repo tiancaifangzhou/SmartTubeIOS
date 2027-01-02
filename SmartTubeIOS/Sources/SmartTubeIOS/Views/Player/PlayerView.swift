@@ -148,6 +148,7 @@ public struct PlayerView: View {
                     case .back, .volume: break
                     }
                 }
+                .allowsHitTesting(false)
                 .id(vm.currentVideoId)
             }
         }

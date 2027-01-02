@@ -152,9 +152,7 @@ public struct StatsForNerdsSnapshot: Sendable {
     /// Quality label most recently selected by the user — persists after CDN failures
     /// so Stats for Nerds can show user intent vs actual delivery.
     public var pendingQualityLabel: String
-    /// Session report ID — matches the `report_id` custom key stamped on Crashlytics
-    /// reports. Quote this when sending a diagnostic report so the developer can
-    /// locate the exact session in Firebase.
+    /// Local identifier for the current app session.
     public var reportID: String
     /// Elapsed ms from `load()` to the first `readyToPlay` (low-quality fast-start frame). 0 = not yet measured.
     public var timeToPlayMs: Int

@@ -80,12 +80,38 @@ enum TOSCaptionScript {
 
             let currentRequest = null;
             let liveTimer = null;
+            let lastStyle;
+            const captionNodes = () => {
+                const segments = document.querySelectorAll('.ytp-caption-segment');
+                return segments.length ? segments : document.querySelectorAll(
+                    '.captions-text, .ytp-caption-window-container .caption-window, .player-captions-text');
+            };
+            function measureCaptions(nodes = captionNodes()) {
+                if (currentRequest == null || !window.innerWidth || !window.innerHeight) return;
+                for (const node of nodes) {
+                    if (!node.textContent?.trim()) continue;
+                    const rect = node.getBoundingClientRect?.();
+                    if (!rect?.height || !rect.width) continue;
+                    const style = window.getComputedStyle(node);
+                    if (style.visibility === 'hidden' || style.opacity === '0') continue;
+                    // Normalize by the frame rather than the Retina pixel count.
+                    const scale = node.offsetHeight ? rect.height / node.offsetHeight : 1;
+                    const size = parseFloat(style.fontSize) * scale;
+                    if (!Number.isFinite(size) || size < 10 || size > 120) continue;
+                    const box = node.closest?.('.caption-window, .captions-text')?.getBoundingClientRect() || rect;
+                    const data = {type: 'captionStyle', request: currentRequest,
+                        size: Math.round(size * 10) / 10, top: Math.round(box.top),
+                        width: window.innerWidth, height: window.innerHeight};
+                    const key = JSON.stringify(data);
+                    if (key !== lastStyle) { lastStyle = key; send(data); }
+                    return;
+                }
+            }
             function readLine(includeHidden = false) {
                 // YouTube typically paints spans. WebKit may instead put timed text
                 // on the video element. Don't read the title or other player chrome.
-                const segments = document.querySelectorAll('.ytp-caption-segment');
-                const nodes = segments.length ? segments : document.querySelectorAll(
-                    '.captions-text, .ytp-caption-window-container .caption-window, .player-captions-text');
+                const nodes = captionNodes();
+                measureCaptions(nodes);
                 const text = Array.from(nodes, node => node.textContent).join(' ').trim();
                 if (text) return text;
                 const video = document.querySelector('video');
@@ -174,8 +200,37 @@ enum TOSCaptionScript {
                 return tracks.filter(t => !t.translationLanguage && rank(t) < 99)
                     .sort((a, b) => rank(a) - rank(b))[0];
             }
+            // A selected YouTube track can precede the first cue by several
+            // seconds. Keep it active while retrying the timed-text endpoint.
+            async function verifyCloud(code, request, source) {
+                const target = languages().find(t => t.languageCode === code) || {languageCode: code};
+                const apply = () => setTrack({...source, translationLanguage: target});
+                const verified = () => matches(code) && hasHan(readLine());
+                const pollMs = 250, retryMs = 3000, playingMs = 8000, limitMs = 12000;
+                let played = 0, retry, recovered;
+                apply();
+                for (let elapsed = pollMs; elapsed <= limitMs && played < playingMs; elapsed += pollMs) {
+                    await wait(pollMs);
+                    if (request !== currentRequest) return;
+                    if (verified()) return {enabled: true};
+                    if (recovered) return {vtt: recovered};
+                    const video = document.querySelector('video');
+                    if (video && !video.paused && !video.seeking && video.readyState >= 3) played += pollMs;
+                    if (elapsed === retryMs) {
+                        // Do not restart an accepted track during a silent gap.
+                        if (!matches(code)) apply();
+                        retry = translatedText(code, request, source, true).then(text => { recovered = text; });
+                    }
+                }
+                // Never declare failure while the last cloud request is pending.
+                await retry;
+                if (request !== currentRequest) return;
+                if (verified()) return {enabled: true};
+                return recovered ? {vtt: recovered} : {cloudFailed: true};
+            }
             async function select(code, request, automatic) {
                 cancelLive();
+                if (!code && request === currentRequest) measureCaptions();
                 currentRequest = request;
                 if (!code) {
                     // The native overlay can take over using the same request number.
@@ -187,8 +242,11 @@ enum TOSCaptionScript {
                     return;
                 }
                 if (!valid(code)) return;
+                measureCaptions();
                 const report = data => {
-                    if (request === currentRequest) send({type: 'captionResult', request, code, ...data});
+                    if (request !== currentRequest) return;
+                    if (data.vtt) measureCaptions();
+                    send({type: 'captionResult', request, code, ...data});
                 };
                 // Let YouTube handle the original click first. Do not override a working choice.
                 await wait(300);
@@ -233,17 +291,11 @@ enum TOSCaptionScript {
                             // Try the player's own translation after an empty timed-text
                             // response. Only actual Chinese cues prove success.
                             cancelLive();
-                            const target = languages().find(t => t.languageCode === code) || {languageCode: code};
-                            setTrack({...source, translationLanguage: target});
-                            for (let i = 0; i < 12; i++) {
-                                await wait(250);
-                                if (request !== currentRequest) return;
-                                if (matches(code) && hasHan(readLine())) {
-                                    report({enabled: true});
-                                    return;
-                                }
-                            }
-                            startLive(request, source);
+                            const result = await verifyCloud(code, request, source);
+                            if (!result || request !== currentRequest) return;
+                            if (!result.enabled) startLive(request, source);
+                            report(result);
+                            return;
                         }
                         report({cloudFailed: true});
                         return;
@@ -310,7 +362,7 @@ enum TOSCaptionScript {
                 url.search = query.join('&');
                 return url;
             }
-            async function translatedText(code, request, source) {
+            async function translatedText(code, request, source, retry = false) {
                 const tracks = [...(renderer().captionTracks || []), ...trackList()];
                 const track = source || pick(tracks, code);
                 if (!track) return null;
@@ -335,7 +387,7 @@ enum TOSCaptionScript {
                         if (request !== currentRequest || signal.aborted) return null;
                         attempted.add(url.href);
                         try {
-                            const response = await fetch(url, {signal});
+                            const response = await fetch(url, {signal, cache: retry ? 'no-cache' : 'default'});
                             if (!response.ok) continue;
                             const vtt = await response.text();
                             if (vtt.includes('-->') && (!isChinese(code) || hasHan(vtt))) return vtt;

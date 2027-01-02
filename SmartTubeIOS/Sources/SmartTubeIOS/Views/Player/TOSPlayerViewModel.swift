@@ -75,6 +75,7 @@ final class TOSPlayerViewModel: NSObject {
     var isReady: Bool = false
     #if os(iOS)
     let captionSession = EmbedCaptionSession()
+    let keyboardBridge: PlayerKeyboardBridge
     let gestures = VideoGestureState(isShort: false)
     let playbackQuality = TOSPlaybackQuality()
     #endif
@@ -334,6 +335,9 @@ final class TOSPlayerViewModel: NSObject {
         contentController.addUserScript(webkitHiderScript)
 
         #if os(iOS)
+        let keyboardBridge = PlayerKeyboardBridge()
+        self.keyboardBridge = keyboardBridge
+        keyboardBridge.install(in: contentController)
         VideoGestureState.install(in: contentController)
         if UIDevice.current.userInterfaceIdiom == .pad {
             contentController.addUserScript(
@@ -877,7 +881,7 @@ final class TOSPlayerViewModel: NSObject {
                     // stabilised in a paused state.
                     _playAttempts = 0;
                     var v = document.querySelector('video');
-                    if (v && v.paused) {
+                    if (v && v.paused && !window.__smartTubeManuallyPaused?.(v)) {
                         var p = v.play();
                         if (p && p['catch']) { p['catch'](function() {}); }
                     }
@@ -963,7 +967,7 @@ final class TOSPlayerViewModel: NSObject {
                 // removed because the test simulator's cover-present animation can take
                 // >5s on the first run, leaving the page hidden long enough to exhaust
                 // the old cap and leave the video stuck at t=0 indefinitely.
-                if (video.paused && t === 0) {
+                if (video.paused && !window.__smartTubeManuallyPaused?.(video) && t === 0) {
                     _playAttempts++;
                     video.muted = true;
                     var p = video.play();

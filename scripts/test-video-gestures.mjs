@@ -73,7 +73,8 @@ function fixture(options = {}) {
         if (!e.stopped) document.fire(type,e);
         return e;
     }
-    return {video,addVideo,root,window,document,messages,seeks,advance,button,mobile,emit,
+    return {ctx,video,addVideo,root,window,document,messages,seeks,advance,button,mobile,emit,
+        retarget(el) {target=el;},
         start(px=450,py=300,el=video){ x=px; y=py; target=el; return emit('touchstart'); },
         move(px,py=300) {x=px; y=py; return emit('touchmove');},
         end() {return emit('touchend',0);},
@@ -252,14 +253,14 @@ test('keyboard playback and seeking work with both normal and Shorts controls', 
         assert.equal(e.video.paused,true);
         key('toggle');
         assert.equal(e.video.paused,false);
-        key('seek',-5);
-        assert.match(e.toast,/1:35/);
-        key('seek',5);
+        key('seek',-10);
+        assert.match(e.toast,/1:30/);
+        key('seek',10);
         e.video.currentTime=2;
         key('seek',-10);
         e.video.currentTime=1198;
         key('seek',10);
-        assert.deepEqual(e.seeks,[95,105,0,1199.95]);
+        assert.deepEqual(e.seeks,[90,110,0,1199.95]);
         assert.ok(e.messages.some(m=>m.type==='surfaceTap' && m.controlsVisible));
     }
 });
@@ -306,4 +307,109 @@ test('keyboard hold respects pause, faster playback and later manual speed chang
     e.video.playbackRate=1.75;
     key('restore');
     assert.equal(e.video.playbackRate,1.75);
+});
+
+test('double tap pauses the YouTube player and rejects a delayed restart, but allows a real resume', () => {
+    for (const shortsPlayer of [true, false]) {
+        const e = fixture({shortsPlayer});
+        const commands = [];
+        e.root.pauseVideo = () => { commands.push('pause'); e.video.pause(); };
+        e.root.playVideo = () => { commands.push('play'); e.video.play(); e.video.fire('play'); };
+        e.tap(); e.tap();
+        assert.deepEqual(commands, ['pause']);
+        e.advance(180);
+        e.video.play(); e.video.fire('play');
+        assert.equal(e.video.paused, true);
+        e.tap(); e.tap();
+        assert.deepEqual(commands, ['pause','pause','play']);
+        assert.equal(e.video.paused, false);
+        e.window.__smartTubeKeyboard('toggle');
+        e.tap(300,200,e.button);
+        e.video.play(); e.video.fire('play');
+        assert.equal(e.video.paused, false);
+    }
+});
+
+test('real embed polling respects a manual pause at zero and when the page becomes visible', () => {
+    for (const shortsPlayer of [true,false]) {
+        const e = fixture({shortsPlayer});
+        const file = shortsPlayer ? 'ShortsEmbedJS' : 'TOSPlayerViewModel';
+        const poll = read('Views/Player/' + file + '.swift')
+            .split('let stateDetectionJS: String = """')[1].split('"""')[0].replaceAll('\\\\','\\');
+        e.ctx.MutationObserver = class {observe(){}};
+        e.document.querySelector = () => e.video;
+        Object.assign(e.video,{buffered:[],currentTime:0,paused:true});
+        runInNewContext(poll, e.ctx);
+        e.window.tick();
+        assert.equal(e.video.paused,false);
+        e.tap(); e.tap();
+        e.advance(1100);
+        e.window.tick();
+        assert.equal(e.video.paused,true);
+        e.video.currentTime = 2588;
+        e.document.hidden=true; e.document.fire('visibilitychange');
+        e.document.hidden=false; e.document.fire('visibilitychange');
+        assert.equal(e.video.paused,true);
+        e.window.__smartTubeKeyboard('toggle');
+        assert.equal(e.video.paused,false);
+        e.window.__smartTubeKeyboard('toggle');
+        e.video.fire('emptied');
+        e.video.currentTime=0;
+        e.window.tick();
+        assert.equal(e.video.paused,false);
+    }
+});
+
+const keyboardSource = read('Views/Player/PlayerKeyboard.swift').split('#"""')[1].split('"""#')[0];
+function keyboardFrame() {
+    const messages = [], handlers = {};
+    const document = {addEventListener: (type, fn) => handlers[type] = fn};
+    const window = {...document, webkit:{messageHandlers:{playerKeyboard:{
+        postMessage: msg => messages.push({...msg})
+    }}}};
+    runInNewContext(keyboardSource,{window,document,location:new URL('https://www.youtube.com/embed/example')});
+    return {messages, document, emit(type, code, extra={}) {
+        const event = {code, type, isTrusted:true, preventDefault(){this.prevented=true;},
+            stopImmediatePropagation(){this.stopped=true;}, ...extra};
+        handlers[type](event);
+        return event;
+    }};
+}
+test('focused WebKit handles Escape before any touch, plus single and held keys', () => {
+    const e = keyboardFrame();
+    for (const [code,key] of Object.entries({Escape:'back',Space:'toggle',KeyK:'toggle',KeyJ:'rewind',
+        KeyL:'forward',ArrowUp:'louder',ArrowDown:'quieter',ArrowLeft:'left',ArrowRight:'right'})) {
+        assert.ok(e.emit('keydown',code).stopped);
+        assert.ok(e.emit('keydown',code,{repeat:true}).prevented);
+        assert.ok(e.emit('keyup',code).stopped);
+        assert.deepEqual(e.messages.slice(-3),[{key,phase:'down'},{key,phase:'repeating'},{key,phase:'up'}]);
+    }
+    e.emit('keydown','',{key:'Escape'});
+    assert.deepEqual(e.messages.at(-1),{key:'back',phase:'down'});
+    e.emit('keydown','ArrowRight');
+    e.emit('blur');
+    assert.deepEqual(e.messages.at(-1),{phase:'cancel'});
+});
+test('the WebKit relay ignores typing, modified, untrusted and background input', () => {
+    const e = keyboardFrame();
+    for (const extra of [{isTrusted:false},{metaKey:true},{ctrlKey:true},{altKey:true},{shiftKey:true},
+        {isComposing:true},{target:{isContentEditable:true}},{target:{closest:()=>true}}]) {
+        assert.ok(!e.emit('keydown','Space',extra).stopped);
+    }
+    e.emit('keydown','KeyA');
+    e.document.hidden=true;
+    e.emit('keydown','Escape');
+    assert.deepEqual(e.messages,[]);
+});
+
+test('a synthetic touch click redirected to the newly visible play button stays suppressed', () => {
+    const e = fixture();
+    e.root.appendChild(e.button);
+    e.tap(); e.tap();
+    e.retarget(e.button);
+    assert.ok(e.emit('click',0).stopped);
+    assert.ok(!e.tap(450,300,e.button).stopped);
+    assert.ok(e.window.__smartTubeManuallyPaused(e.video));
+    e.video.play(); e.video.fire('play');
+    assert.equal(e.window.__smartTubeManuallyPaused(e.video),false);
 });

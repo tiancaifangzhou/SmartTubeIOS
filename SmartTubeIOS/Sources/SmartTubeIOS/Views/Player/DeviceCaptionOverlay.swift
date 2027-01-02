@@ -2,15 +2,44 @@
 import SwiftUI
 import Translation
 
+/// Both translation paths share one font measurement and follow the player size.
+struct EmbedCaptionOverlay: View {
+    let session: EmbedCaptionSession
+    let liveInset: CGFloat
+    let cueInset: CGFloat
+
+    var body: some View {
+        GeometryReader { geo in
+            let size = session.captionSize(in: geo.size)
+            if session.usesDeviceTranslation {
+                let aboveSource = session.originalTop.map { (1 - $0) * geo.size.height + 8 } ?? 0
+                DeviceCaptionOverlay(session: session, fontSize: size)
+                    .id(session.translationRequest)
+                    .id(ObjectIdentifier(session))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, min(geo.size.height * 0.6, max(liveInset, aboveSource)))
+            } else if session.translationState == .overlay,
+                let cue = session.translatedCaptions.currentCaptionCue
+            {
+                CaptionCueView(text: cue.text, fontSize: size)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, cueInset)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
 /// Keep the working original track visible while translating the current spoken line.
 /// A new request or a language change replaces the translator and drops old results.
-struct DeviceCaptionOverlay: View {
+private struct DeviceCaptionOverlay: View {
     let session: EmbedCaptionSession
+    let fontSize: CGFloat
 
     var body: some View {
         ZStack {
             if !session.liveOutput.isEmpty {
-                CaptionCueView(text: session.liveOutput)
+                CaptionCueView(text: session.liveOutput, fontSize: fontSize)
             }
             if #available(iOS 18, *) {
                 let source = session.liveSource

@@ -165,6 +165,7 @@ enum AppSymbol {
     static let clock = "clock"
     static let questionCircle = "questionmark.circle"
     static let qrcode = "qrcode"
+    static let sourceCode = "chevron.left.forwardslash.chevron.right"
     static let colorSwatch = "circle.fill"
 
     // MARK: - People / account

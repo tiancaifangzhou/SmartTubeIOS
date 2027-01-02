@@ -2,20 +2,26 @@ import FirebaseCrashlytics
 import Foundation
 import SmartTubeIOSCore
 import os
+#if os(iOS)
+import UIKit
+#endif
 
 /// Logs to `os.Logger` and forwards `.notice` and `.error` entries to Firebase
 /// Crashlytics as breadcrumbs so they appear in crash reports.
 /// `.debug` entries are only written to `os.log` — too verbose for crash reports.
 public struct CrashlyticsLogger: Sendable {
 
-    /// #92: set once from AppEntry.swift's init() (a different module, hence `public`),
-    /// before any logging can happen, from `AppSettings.disableAnalytics`. When `false`,
-    /// AppEntry skips `FirebaseApp.configure()` entirely (so the SDK makes no network calls
-    /// at all, fixing the startup delay some users saw when analytics domains are
-    /// DNS-blocked) — which means every method below must skip touching
-    /// `Crashlytics.crashlytics()` too, since calling it without a configured FirebaseApp
-    /// is a fatal error, not a silent no-op.
-    public nonisolated(unsafe) static var isEnabled = true
+    /// iPad builds never initialize Firebase, even with settings from an older release.
+    @MainActor public static var supportsReporting: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom != .pad
+        #else
+        true
+        #endif
+    }
+
+    /// Keep log calls local unless the app explicitly enables reporting at launch.
+    public nonisolated(unsafe) static var isEnabled = false
 
     /// Short identifier (8 hex chars) generated once per app session, independent of
     /// `isEnabled` — it's shown in the Stats for Nerds debug overlay purely as a local
@@ -89,27 +95,6 @@ public struct CrashlyticsLogger: Sendable {
         crashlytics.setCustomValue(id, forKey: "intended_video_id")
         crashlytics.setCustomValue(title.prefix(120).description, forKey: "intended_video_title")
         crashlytics.setCustomValue(ISO8601DateFormatter().string(from: Date()), forKey: "intended_video_tap_time")
-    }
-
-    /// Records a user-triggered diagnostic non-fatal event in Crashlytics.
-    /// All breadcrumbs accumulated during the session are attached to this event,
-    /// giving a detailed picture of the app flow leading up to the user's report.
-    /// The `report_id` custom key matches the ID shown in the Stats for Nerds
-    /// debug overlay (two-finger tap in the player) so reports can be correlated
-    /// with user-provided IDs from support conversations.
-    static func sendDiagnosticReport() {
-        guard isEnabled else { return }
-        let crashlytics = Crashlytics.crashlytics()
-        crashlytics.setCustomValue(sessionReportID, forKey: "report_id")
-        crashlytics.log(
-            "[Diagnostic] User-requested diagnostic report — report_id=\(sessionReportID). Tip: two-finger tap the player to open the debug overlay and confirm this ID before sending."
-        )
-        let error = NSError(
-            domain: "SmartTube.UserDiagnostic",
-            code: 0,
-            userInfo: [NSLocalizedDescriptionKey: "User-requested diagnostic report (ID: \(sessionReportID))"]
-        )
-        crashlytics.record(error: error)
     }
 
     /// Records a non-fatal Crashlytics event when time-to-first-frame exceeds 4 seconds.

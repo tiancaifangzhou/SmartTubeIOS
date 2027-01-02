@@ -6,6 +6,22 @@ import SmartTubeIOSCore
 @MainActor
 @Suite("Embed caption handoff")
 struct EmbedCaptionSessionTests {
+    @Test func captionsMatchTheOriginalAndScaleWithThePlayer() {
+        let session = EmbedCaptionSession()
+        session.choose(.automatic)
+        session.measureCaptions(size: 32, width: 1024, height: 768, top: 624)
+        #expect(session.captionSize(in: .init(width: 1024, height: 768)) == 32)
+        #expect(session.originalTop == 0.8125)
+        #expect(session.captionSize(in: .init(width: 768, height: 1024)) == 24)
+        session.choose(.device)
+        #expect(session.captionSize(in: .init(width: 1024, height: 768)) == 32)
+        session.measureCaptions(size: 0, width: 0, height: 0, top: nil)
+        #expect(session.captionSize(in: .init(width: 512, height: 384)) == 16)
+        session.reset()
+        #expect(session.originalTop == nil)
+        #expect(session.captionSize(in: .init(width: 1000, height: 750)) == 30)
+    }
+
     @Test func keepsSourceUntilFirstTranslatedCueAtResumePosition() {
         let session = EmbedCaptionSession()
         let parser = WebVTTParser()

@@ -463,15 +463,36 @@
     }
   }
 
-  function togglePlayback(video) {
-    if (video.paused || video.ended) {
-      try {
-        const p = video.play();
-        if (p && typeof p.catch === 'function') p.catch(() => showToast('▶', '播放失败，请点击播放器播放按钮'));
-      } catch (err) { showToast('▶', '播放失败，请点击播放器播放按钮'); }
-    } else {
-      try { video.pause(); } catch (err) {}
+  // YouTube owns playback state and can undo a bare HTMLMediaElement.pause().
+  // Keep explicit pauses separate from a stalled autoplay or a WebKit page hide.
+  const manualPauses = new WeakMap();
+  function allowControlPlayback(video) {
+    // A settings or seek tap can leave the player paused. Clear only the brief
+    // rebound guard until an actual play event confirms the user resumed.
+    if (manualPauses.has(video)) manualPauses.set(video, 0);
+  }
+  window.__smartTubeManuallyPaused = video => manualPauses.has(video);
+
+  function requestPlayback(video, play) {
+    const player = document.getElementById('movie_player');
+    const method = play ? 'playVideo' : 'pauseVideo';
+    if (typeof player?.[method] === 'function' && player.querySelector('video') === video) {
+      try { player[method](); return; } catch {}
     }
+    if (play) {
+      const failed = () => showToast('▶', '播放失败，请点击播放器播放按钮');
+      try { video.play()?.catch(failed); } catch { failed(); }
+    } else {
+      try { video.pause(); } catch {}
+    }
+  }
+
+  function togglePlayback(video) {
+    prepareVideo(video);
+    const play = video.paused || video.ended;
+    if (play) manualPauses.delete(video);
+    else manualPauses.set(video, Date.now() + 800);
+    requestPlayback(video, play);
   }
 
   // iPad hardware keys arrive from the focused native player. Store the actual
@@ -537,11 +558,20 @@
     }
     const first = e.touches[0];
     if (!first) return;
-    if (uiTarget(e)) { allowExplicitExit(); return; }
+    if (uiTarget(e)) {
+      touchClickBlock = null;
+      allowControlPlayback(currentVideo);
+      allowExplicitExit();
+      return;
+    }
     const video = findVideoAtPoint(first.clientX, first.clientY, e);
     if (!video) return;
     currentVideo = video;
-    if (nativeControlHit(video, first.clientX, first.clientY)) return;
+    if (nativeControlHit(video, first.clientX, first.clientY)) {
+      touchClickBlock = null;
+      allowControlPlayback(video);
+      return;
+    }
     prepareVideo(video);
 
     if (e.touches.length === 1 && (G.mode === 'idle' || G.mode === 'dead')) {
@@ -755,7 +785,10 @@
   // 兼容以 Pointer Events 实现的全屏下滑手势，只拦截画面上的触摸指针。
   const fullscreenTouchPointers = new Set();
   function onFullscreenPointer(e) {
-    if (e.pointerType !== 'touch') return;
+    if (e.pointerType !== 'touch') {
+      if (e.type === 'pointerdown' && uiTarget(e)) allowControlPlayback(currentVideo);
+      return;
+    }
     if (e.type === 'pointerdown') {
       if (uiTarget(e)) { allowExplicitExit(); return; }
       const video = findVideoAtPoint(e.clientX, e.clientY, e);
@@ -778,7 +811,12 @@
   }
 
   function onTouchClick(e) {
-    if (uiTarget(e)) { allowExplicitExit(); return; }
+    // A touch click may be retargeted to a newly visible play button. A real
+    // button touch already cleared touchClickBlock in onTouchStart.
+    if (uiTarget(e) && e.pointerType !== 'touch' && !e.sourceCapabilities?.firesTouchEvents) {
+      allowExplicitExit();
+      return;
+    }
     // 某些浏览器仍会生成触摸 click；只拦截视频画面上的触摸合成事件。
     const fromTouch = e.pointerType === 'touch' || (e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents);
     if ((!fromTouch && (e.pointerType || e.detail === 0)) || !touchClickBlock || Date.now() > touchClickBlock.until) return;
@@ -832,6 +870,14 @@
     if (known) known.style.touchAction = 'none';
     preparedVideos.add(video);
     video.addEventListener('play', () => {
+      if (video.paused) return;
+      // Ignore a delayed play from the same tap. A fresh double tap, keyboard
+      // toggle or control tap clears the guard before initiating playback.
+      if (Date.now() < manualPauses.get(video)) {
+        requestPlayback(video, false);
+        return;
+      }
+      manualPauses.delete(video);
       if (settings.shortsPlayer && video.controls) showShortControls(video);
     });
     video.addEventListener('ratechange', () => {
@@ -840,6 +886,7 @@
     for (const event of ['pause', 'ended', 'emptied']) {
       video.addEventListener(event, () => {
         if (keyboardBoost?.video === video) endKeyboardBoost();
+        if (event !== 'pause') manualPauses.delete(video);
         if (event === 'emptied' && G.video === video) cancelGesture();
       });
     }

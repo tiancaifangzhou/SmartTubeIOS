@@ -46,7 +46,7 @@ extension ShortsEmbedPlayerViewModel {
             surfaceTapRevision += 1
             showControls()
             if playerState == .paused { cancelControlsHide() }
-        case "captionLanguages", "captionChoice", "captionResult", "captionLine":
+        case "captionLanguages", "captionChoice", "captionResult", "captionLine", "captionStyle":
             guard frameInfo.request.url.flatMap(ShortsEmbedURL.videoId(fromEmbedURL:)) == videoId else { return }
             handleCaptionMessage(json, frame: frameInfo)
         #endif
