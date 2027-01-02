@@ -1,3 +1,25 @@
+# SmartTubeIOS-CN（中文改版）
+
+本项目基于开源项目 [SmartTubeIOS](https://github.com/milika/SmartTubeIOS) 进行中文本地化和功能优化，是面向中文用户的非官方衍生版本，目前优先适配 iPad。
+
+- 原始项目：[milika/SmartTubeIOS](https://github.com/milika/SmartTubeIOS)
+- 中文改版开发分支：[build/ios-captions](https://github.com/fangzzhu/SmartTubeIOS-CN/tree/build/ios-captions)
+- 开源许可：[GPL-3.0](LICENSE)，感谢原作者及所有开源贡献者。
+
+## 中文改版主要功能
+
+- **简体中文界面**：菜单、设置、播放器、搜索及其他主要界面的中文本地化。
+- **中文字幕增强**：新增自动中文字幕选项，优先使用视频已有的简体或繁体中文字幕；没有中文字幕时尝试自动翻译为简体中文，并支持手动选择字幕或关闭字幕。
+- **播放器优化**：改进触摸手势、音量及亮度调节、进度拖动，同时提供播放速度、画质等设置。
+- **外接键盘支持**：增加播放/暂停、快进/快退、音量调节和返回等快捷键，改善 iPad 键盘操作体验。
+- **iPad 安装包构建**：通过 GitHub Actions 构建未签名的真机 IPA，下载后可自行签名安装。
+
+以上改动位于中文开发分支。自动翻译效果及部分播放器功能仍需结合实际视频和 iPad 真机测试；本项目并非原作者或 YouTube 的官方版本。
+
+最新构建可在 [Actions](https://github.com/fangzzhu/SmartTubeIOS-CN/actions) 中查看。以下英文说明、截图及 App Store 链接均为原始项目资料，App Store 链接并非本仓库的中文改版。
+
+---
+
 # SmartTube
 
 A native Swift/SwiftUI YouTube client for **iPhone**, **iPad**, **macOS**, and **Apple TV**.  
